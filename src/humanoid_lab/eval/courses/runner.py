@@ -142,6 +142,26 @@ def checkpoint_sha256(ckpt_dir: Path) -> str:
     return h.hexdigest()
 
 
+def config_sha256(run: dict) -> str:
+    """The run inputs used to rebuild the measurement env and policy.
+
+    Use the migrated record. Moving a run or writing its final training
+    metrics does not change how a saved checkpoint is measured.
+    """
+    hydra = run["hydra_config"]
+    ppo = run["ppo_config"]
+    inputs = {
+        "task": run["task"],
+        "robot": hydra["robot"],
+        "actuators": hydra["actuators"],
+        "env": (hydra.get("task") or {}).get("env") or {},
+        "network_factory": ppo.get("network_factory"),
+        "normalize_observations": ppo.get("normalize_observations", True),
+    }
+    text = json.dumps(inputs, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
 def default_workers() -> int:
     """min(MAX_DEFAULT_WORKERS, the CPUs this process may run on). macOS has
     no os.sched_getaffinity, so the CPU count stands in there."""
@@ -247,9 +267,9 @@ def is_current(out: Path, *, run_dir: Path, ground: str, seeds: int, seed_base: 
     newest checkpoint, and why not. Loads no model.
 
     Current means the same schema, ground class, catalogue version and
-    fingerprint, robot, pinned params, checkpoint name and sha256, seeds and
-    seed base, row set and user --set, and no budget_cap. A file measured
-    from inputs read off the model is never current.
+    fingerprint, robot, pinned params, run config, checkpoint name and sha256,
+    seeds and seed base, row set and user --set, and no budget_cap. A file
+    measured from inputs read off the model is never current.
     """
     out, run_dir = Path(out), Path(run_dir)
     if not out.exists():
@@ -283,6 +303,7 @@ def is_current(out: Path, *, run_dir: Path, ground: str, seeds: int, seed_base: 
         ("params source", cat.get("params_source"), "pinned"),
         ("robot", doc.get("robot"), robot),
         ("checkpoint", doc.get("checkpoint"), ckpt.name),
+        ("run config", doc.get("config_sha256"), config_sha256(run)),
         ("seeds", doc.get("seeds"), seeds),
         ("seed base", doc.get("seed_base"), seed_base),
         ("env_overrides", doc.get("env_overrides") or None, env_overrides or None),
@@ -694,6 +715,7 @@ def run_courses(run_dir: Path, *, ground: str = "flat", seeds: int = spec.SEEDS,
         "checkpoint": ckpt.name,
         "checkpoint_step": int(ckpt.name),
         "checkpoint_sha256": checkpoint_sha256(ckpt),
+        "config_sha256": config_sha256(run),
         "robot": robot,
         "preset": run["hydra_config"]["actuators"]["name"],
         "trained_task": run["task"],

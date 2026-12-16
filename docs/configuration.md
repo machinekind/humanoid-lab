@@ -1389,9 +1389,11 @@ request was the full measurement.
 
 `--out` is current when it holds the same schema, ground class, catalogue
 version and fingerprint, robot, checkpoint name and checkpoint sha256,
-seeds, seed base, row set and user `--set`. The sha256 covers every file of
-the checkpoint dir. A file measured from inputs read off the model is never
-current.
+run configuration, seeds, seed base, row set and user `--set`. One hash
+covers every file of the checkpoint dir. The other covers the inputs from
+`run.json` used to rebuild the env and the policy. A result without that
+second hash needs one fresh measurement. A file measured from inputs read
+off the model is never current.
 
 The newest checkpoint is the largest numeric step dir, the battery's pick.
 Brax writes `ppo_network_config.json` last, so a step dir without it is an
@@ -1421,6 +1423,7 @@ field, and nothing is written.
 |---|---|
 | `run`, `run_status` | run.json's `run_name` and `status`. `run_status` is `null` when run.json has no `status`, and train.py writes none. |
 | `checkpoint`, `checkpoint_step`, `checkpoint_sha256` | the step dir measured, its step, and the sha256 over its files |
+| `config_sha256` | hash of the task, robot, actuator preset and overrides, task env, network factory and observation normalization |
 | `robot`, `preset`, `seeds`, `seed_base`, `canonical`, `env_overrides`, `budget_cap` | the request. `budget_cap` is `null` unless a test cut every lane short, and a file with one is never current. |
 | `catalogue` | The version, the fingerprint, `params_source`, the six inputs and the derived params. `follower` holds the follower constants and the yaw cap. `protocol` holds the protocol constants, `ctrl_dt`, the nominal friction and the noise the lanes ran under. `derivation` holds the fractions that turn the inputs into the params. |
 | `engine` | backend, platform, workers, machine, CPU model, `XLA_FLAGS`, and the jax, jaxlib, mujoco and mjx versions |

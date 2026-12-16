@@ -26,7 +26,7 @@ import numpy as np
 import pytest
 import yaml
 
-from humanoid_lab import paths
+from humanoid_lab import paths, run_record
 from humanoid_lab.envs import progress
 from humanoid_lab.envs.joystick import default_config
 from humanoid_lab.eval import battery
@@ -1480,6 +1480,7 @@ def _identity_doc(run_dir, *, only, seeds, seed_base, extra_env_overrides, **_):
         "robot": "roboto_origin",
         "checkpoint": _STEP,
         "checkpoint_sha256": runner.checkpoint_sha256(run_dir / "checkpoints" / _STEP),
+        "config_sha256": runner.config_sha256(run_record.load_run(run_dir)),
         "seeds": seeds,
         "seed_base": seed_base,
         "env_overrides": extra_env_overrides or None,
@@ -1718,6 +1719,25 @@ def test_check_exits_0_on_a_current_file_and_3_on_a_stale_one(
     printed = capsys.readouterr().out
     assert "not current" in printed and why in printed
     assert len(measured) == 1
+
+
+@pytest.mark.parametrize("change", [
+    lambda r: r["hydra_config"]["actuators"].update(name="sizing_ideal"),
+    lambda r: r["hydra_config"]["actuators"].update(overrides={"groups": {"knee": {"kp": 40}}}),
+    lambda r: r["hydra_config"]["task"]["env"].update(reset_noise=0.1),
+    lambda r: r["ppo_config"].update(normalize_observations=False),
+], ids=["preset", "gains", "env", "normalizer"])
+def test_a_changed_run_config_invalidates_the_same_checkpoint(run_dir, measured, change):
+    request = ["--run", run_dir]
+    assert _main(*request) == 0
+    record = run_dir / "run.json"
+    _edit_doc(record, lambda r: r.update(final_reward=42))
+    assert _main(*request, "--check") == 0
+    _edit_doc(record, change)
+    assert _main(*request, "--check") == 3
+    assert _main(*request, "--skip-if-current") == 0
+    assert len(measured) == 2
+    assert _main(*request, "--check") == 0
 
 
 def test_check_reads_the_runs_own_file_and_loads_nothing(run_dir, measured, capsys):

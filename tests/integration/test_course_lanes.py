@@ -791,7 +791,7 @@ def test_paths_and_video_keep_each_seeds_trail_and_the_first_seeds_clip(
 
 SCHEMA_KEYS = {
     "schema", "ground_class", "run", "run_status", "checkpoint", "checkpoint_step",
-    "checkpoint_sha256", "robot", "preset", "trained_task", "measured_task", "seeds",
+    "checkpoint_sha256", "config_sha256", "robot", "preset", "trained_task", "measured_task", "seeds",
     "seed_base", "canonical", "env_overrides", "catalogue", "engine", "warnings", "summary",
     "courses", "contacts", "messages", "physics_clean", "nonfinite_lanes", "perf",
     "provenance", "timestamp",
