@@ -31,7 +31,15 @@ from humanoid_lab.envs import progress
 from humanoid_lab.envs.joystick import default_config
 from humanoid_lab.eval import battery, results
 from humanoid_lab.eval import report as eval_report
-from humanoid_lab.eval.courses import families, follower, runner, scoring, spec
+from humanoid_lab.eval.courses import (
+    artifacts,
+    families,
+    follower,
+    provenance,
+    runner,
+    scoring,
+    spec,
+)
 from humanoid_lab.eval.courses.families import (
     CATALOGUE_VERSION,
     catalogue,
@@ -1946,8 +1954,8 @@ def test_an_arm64_cpuinfo_names_its_core_by_implementer_and_part():
         "processor\t: 1\nCPU implementer\t: 0x41\nCPU architecture: 8\nCPU variant\t: 0x1\n"
         "CPU part\t: 0xd40\nCPU revision\t: 1\n"
     )
-    assert runner._cpuinfo_model(text) == "arm64 implementer 0x41 variant 0x0 part 0xd4f revision 0"
-    assert runner._cpuinfo_model("") is None
+    assert provenance._cpuinfo_model(text) == "arm64 implementer 0x41 variant 0x0 part 0xd4f revision 0"
+    assert provenance._cpuinfo_model("") is None
 
 
 def test_an_x86_cpuinfo_records_its_model_name():
@@ -1956,7 +1964,7 @@ def test_an_x86_cpuinfo_records_its_model_name():
         "model name\t: Intel(R) Xeon(R) Platinum 8480+\nstepping\t: 8\n\n"
         "processor\t: 1\nmodel name\t: another\n"
     )
-    assert runner._cpuinfo_model(text) == "Intel(R) Xeon(R) Platinum 8480+"
+    assert provenance._cpuinfo_model(text) == "Intel(R) Xeon(R) Platinum 8480+"
 
 
 def test_checkpoint_sha256_follows_the_files_not_the_directory(run_dir, tmp_path):
@@ -1996,10 +2004,10 @@ def test_the_path_plot_draws_the_course_frame_and_labels_the_real_seeds():
     course = _CAT_R["straight_10m"]
     anchor = (2.0, -1.0, math.pi / 2)
     world = np.array([[2.0, -1.0], [2.0, 0.0], [1.0, -1.0]])
-    np.testing.assert_allclose(runner.course_frame(world, anchor),
+    np.testing.assert_allclose(artifacts.course_frame(world, anchor),
                                [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]], atol=1e-12)
-    trails = [runner.course_frame(world, anchor), np.empty((0, 2))]
-    fig = runner.path_figure(course, trails, [8, 9])
+    trails = [artifacts.course_frame(world, anchor), np.empty((0, 2))]
+    fig = artifacts.path_figure(course, trails, [8, 9])
     labels = [t.get_text() for t in fig.axes[0].get_legend().get_texts()]
     assert labels == ["course", "seed 8"]
 
@@ -2042,7 +2050,7 @@ def test_videos_stream_their_frames_and_a_failed_one_is_deleted(tmp_path, monkey
     ten = (np.arange(10.0)[:, None], np.zeros((10, 1)))
     # The second rendered frame of this clip fails, after its file opened.
     broken = (np.array([[0.0], [1.0], [-1.0], [2.0]]), np.zeros((4, 1)))
-    runner.write_videos(env, {"first": ten, "broken": broken, "never": ten}, tmp_path,
+    artifacts.write_videos(env, {"first": ten, "broken": broken, "never": ten}, tmp_path,
                         (2, 2), overlay_torque=False)
     # Every second step at ctrl_dt 0.02.
     assert rendered[:5] == [0.0, 2.0, 4.0, 6.0, 8.0]

@@ -37,11 +37,9 @@ import json
 import math
 import os
 import platform
-import subprocess
 import sys
 import time
 from datetime import UTC, datetime
-from importlib import metadata
 from pathlib import Path
 
 import numpy as np
@@ -49,11 +47,16 @@ import numpy as np
 from humanoid_lab import run_record
 from humanoid_lab.eval import battery
 from humanoid_lab.eval.courses import families, report, scoring, spec
+from humanoid_lab.eval.courses.artifacts import (
+    course_frame,
+    write_path_plot,
+    write_videos,
+)
+from humanoid_lab.eval.courses.provenance import cpu_model, provenance
 from humanoid_lab.eval.courses.results import validate_rows
 from humanoid_lab.eval.courses.spec import Course, CourseParams, PathCourse, SpinCourse
 from humanoid_lab.eval.render import DEFAULT_SIZE, frame_size
 from humanoid_lab.eval.results import checkpoint_sha256, config_sha256, write_json
-from humanoid_lab.paths import REPO_ROOT
 
 EXIT_REFUSED = 2
 EXIT_STALE = 3
@@ -78,18 +81,6 @@ REFUSED_SET_BLOCKS = ("sim", "terrain")
 # 0 it resamples on every step, and the policy acts on an observation that
 # carries the random command.
 MIN_RESAMPLE_STEPS = 2
-
-# Version keys in `provenance.versions` -> the distribution that reports them.
-DISTRIBUTIONS = {
-    "jax": "jax",
-    "jaxlib": "jaxlib",
-    "mujoco": "mujoco",
-    "mujoco_mjx": "mujoco-mjx",
-    "warp_lang": "warp-lang",
-    "brax": "brax",
-    "playground": "playground",
-}
-
 
 class Refused(Exception):
     """A request the runner does not measure (exit 2)."""
@@ -316,187 +307,6 @@ def box_warnings(courses: list[Course], params: CourseParams, command) -> list[s
     return out
 
 
-# -- artifacts -------------------------------------------------------------------
-
-
-def course_frame(xy: np.ndarray, anchor) -> np.ndarray:
-    """World points (N, 2) in the course frame laid out at `anchor` (x, y, yaw)."""
-    x0, y0, yaw0 = (float(v) for v in anchor)
-    c, s = math.cos(yaw0), math.sin(yaw0)
-    d = np.asarray(xy, dtype=float) - (x0, y0)
-    return np.stack([c * d[:, 0] + s * d[:, 1], -s * d[:, 0] + c * d[:, 1]], axis=-1)
-
-
-def path_figure(course: PathCourse, trails: list, seed_numbers: list[int]):
-    """The overhead plot of a path row: the course and every seed's base
-    trail, in the course frame, labelled by the seeds' own numbers."""
-    import matplotlib
-
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-
-    path = np.asarray(course.waypoints)
-    box = np.concatenate([path] + [t for t in trails if len(t)])
-    span_x = max(float(np.ptp(box[:, 0])), 1.0)
-    span_y = max(float(np.ptp(box[:, 1])), 1.0)
-    # Equal aspect keeps the geometry honest, so the figure takes the data's
-    # shape: a 10 x 1 m course in a square figure is mostly margin.
-    width = 7.0
-    height = float(np.clip(width * span_y / span_x + 1.4, 3.0, 9.0))
-    fig, ax = plt.subplots(figsize=(width, height))
-    ax.plot(path[:, 0], path[:, 1], "k--", lw=1.2, label="course")
-    for seed, xy in zip(seed_numbers, trails):
-        if len(xy):
-            ax.plot(xy[:, 0], xy[:, 1], lw=1.0, alpha=0.8, label=f"seed {seed}")
-    ax.set_aspect("equal")
-    ax.set_xlabel("x (m), along the settled heading")
-    ax.set_ylabel("y (m)")
-    ax.set_title(f"{course.name}: {course.isolates}")
-    ax.grid(alpha=0.3)
-    ax.legend(fontsize=7, loc="best")
-    fig.tight_layout()
-    return fig
-
-
-def write_path_plot(out_png: Path, course: PathCourse, trails: list, seed_numbers: list[int]):
-    import matplotlib.pyplot as plt
-
-    fig = path_figure(course, trails, seed_numbers)
-    out_png.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(out_png, dpi=120)
-    plt.close(fig)
-
-
-def write_videos(env, clips: dict, out_dir: Path, size, overlay_torque: bool) -> None:
-    """One MP4 per row from its recorded qpos (and tau for the overlay), on
-    the calling thread. Frames stream into the writer, so one frame is held
-    at a time. A Roboto lane that times out on straight_slow records 6350
-    steps. A renderer that fails to start or write warns and leaves the
-    numbers alone. A video it stopped partway is deleted."""
-    from humanoid_lab.eval.render import SceneView
-    from humanoid_lab.eval.video import _pick_camera
-    from humanoid_lab.eval.writer import write_video
-
-    every = max(1, round(1 / (30 * env.dt)))
-    camera = _pick_camera(env.mj_model, env.robot_spec.eval_camera)
-    path = None
-    try:
-        with SceneView(env, size=size, camera=camera, torque=overlay_torque) as view:
-            for name, (qpos, tau) in clips.items():
-                if not len(qpos):
-                    print(f"courses: no video for {name}: its first seed recorded no course step")
-                    continue
-                frames = (
-                    view.frame(qpos[i], torque=tau[i] if overlay_torque else None)
-                    for i in range(0, len(qpos), every)
-                )
-                path = out_dir / f"{name}.mp4"
-                write_video(path, frames, 1.0 / (env.dt * every))
-                path = None
-    except Exception as exc:  # noqa: BLE001 -- any GL or writer failure, same fallback
-        if path is not None:
-            path.unlink(missing_ok=True)
-        print(f"courses: warning: videos stopped, renderer unavailable ({exc})", file=sys.stderr)
-
-
-# -- provenance ------------------------------------------------------------------
-
-
-def _utc_now() -> str:
-    return datetime.now(UTC).isoformat(timespec="seconds")
-
-
-def _versions() -> dict:
-    out = {}
-    for key, dist in DISTRIBUTIONS.items():
-        try:
-            out[key] = metadata.version(dist)
-        except metadata.PackageNotFoundError:
-            out[key] = None
-    return out
-
-
-def _git(*args: str) -> str | None:
-    try:
-        done = subprocess.run(["git", "-C", str(REPO_ROOT), *args],
-                              capture_output=True, text=True, check=True, timeout=10)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    return done.stdout
-
-
-# The /proc/cpuinfo fields that name an arm64 core, in the order recorded.
-ARM_CPUINFO_FIELDS = (
-    ("CPU implementer", "implementer"),
-    ("CPU variant", "variant"),
-    ("CPU part", "part"),
-    ("CPU revision", "revision"),
-)
-
-
-def _cpuinfo_model(text: str) -> str | None:
-    """The CPU model in a /proc/cpuinfo text, read from its first processor
-    block. x86 kernels print a `model name`. arm64 kernels print no model
-    name; the implementer, variant, part and revision identify the core.
-    LLVM picks the CPU that XLA:CPU compiles for from the implementer and
-    the part."""
-    first: dict[str, str] = {}
-    for line in text.splitlines():
-        if not line.strip():
-            if first:
-                break
-            continue
-        key, sep, value = line.partition(":")
-        if sep:
-            first.setdefault(key.strip(), value.strip())
-    if first.get("model name"):
-        return first["model name"]
-    arm = [(label, first[key]) for key, label in ARM_CPUINFO_FIELDS if key in first]
-    if not arm:
-        return None
-    return "arm64 " + " ".join(f"{label} {value}" for label, value in arm)
-
-
-def _cpu_model() -> str | None:
-    """The CPU's model string. XLA:CPU compiles for the host's instruction
-    set, so bit-identical reruns are expected on the same model only."""
-    try:
-        if sys.platform == "darwin":
-            done = subprocess.run(["sysctl", "-n", "machdep.cpu.brand_string"],
-                                  capture_output=True, text=True, check=True, timeout=10)
-            return done.stdout.strip() or None
-        with open("/proc/cpuinfo") as f:
-            model = _cpuinfo_model(f.read())
-        if model is not None:
-            return model
-    except (OSError, subprocess.SubprocessError):
-        pass
-    return platform.processor() or None
-
-
-def provenance(run: dict, started_at: str) -> dict:
-    """What produced the measurement: this checkout's git commit and whether
-    its tree was dirty, the package versions, the jax device (backend, kind,
-    count), the start time, and the seed in run.json's hydra_config."""
-    import jax
-
-    commit = _git("rev-parse", "HEAD")
-    status = _git("status", "--porcelain", "--untracked-files=no") if commit else None
-    devices = jax.devices()
-    return {
-        "git_commit": commit.strip() if commit else None,
-        "git_dirty": None if status is None else bool(status.strip()),
-        "versions": _versions(),
-        "device": {
-            "backend": jax.default_backend(),
-            "kind": devices[0].device_kind if devices else None,
-            "count": len(devices),
-        },
-        "started_at": started_at,
-        "run_json_seed": (run.get("hydra_config") or {}).get("seed"),
-    }
-
-
 # -- the measurement -------------------------------------------------------------
 
 
@@ -530,7 +340,7 @@ def run_courses(run_dir: Path, *, ground: str = "flat", seeds: int = spec.SEEDS,
     lane program and its shapes do not change.
     """
     wall0 = time.perf_counter()
-    started_at = _utc_now()
+    started_at = datetime.now(UTC).isoformat(timespec="seconds")
     run_dir = Path(run_dir)
     if ground not in spec.GROUND_CLASSES:
         raise Refused(f"ground class {ground!r}: only {sorted(spec.GROUND_CLASSES)} exist")
@@ -673,6 +483,7 @@ def run_courses(run_dir: Path, *, ground: str = "flat", seeds: int = spec.SEEDS,
     constants = families.frozen_constants()
     env_steps = sum(k["env_steps"] for name in rows for k in kept[name])
     wall_s = time.perf_counter() - wall0
+    source = provenance(run, started_at)
     return {
         "schema": spec.SCHEMA_VERSION,
         "ground_class": ground,
@@ -723,9 +534,9 @@ def run_courses(run_dir: Path, *, ground: str = "flat", seeds: int = spec.SEEDS,
             "executor": "lane_pool",
             "workers": workers,
             "machine": platform.machine(),
-            "cpu": _cpu_model(),
+            "cpu": cpu_model(),
             "xla_flags": os.environ.get("XLA_FLAGS"),
-            **{k: v for k, v in _versions().items()
+            **{k: v for k, v in source["versions"].items()
                if k in ("jax", "jaxlib", "mujoco", "mujoco_mjx")},
         },
         "warnings": warnings,
@@ -748,7 +559,7 @@ def run_courses(run_dir: Path, *, ground: str = "flat", seeds: int = spec.SEEDS,
             "env_steps_per_s": round(env_steps / lanes_s, 1) if lanes_s > 0 else None,
             "ms_per_env_step": round(1e3 * lanes_s / env_steps, 4) if env_steps else None,
         },
-        "provenance": provenance(run, started_at),
+        "provenance": source,
         "timestamp": datetime.now().astimezone().isoformat(timespec="seconds"),
     }
 
