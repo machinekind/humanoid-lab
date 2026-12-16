@@ -47,6 +47,7 @@ from pathlib import Path
 
 import numpy as np
 
+from humanoid_lab import run_record
 from humanoid_lab.eval import battery
 from humanoid_lab.eval.courses import families, report, scoring, spec
 from humanoid_lab.eval.courses.spec import Course, CourseParams, PathCourse, SpinCourse
@@ -117,7 +118,7 @@ def newest_checkpoint(run_dir: Path, run: dict) -> Path:
     with a run.json is measured on its newest complete checkpoint, whether
     training finished, stopped early or was killed and its run.json written
     afterwards."""
-    return _require_complete(battery._find_latest_checkpoint(run, Path(run_dir)))
+    return _require_complete(battery._find_checkpoint(run, Path(run_dir)))
 
 
 def _file_sha256(path: Path) -> str:
@@ -209,7 +210,7 @@ def select_rows(cat: dict[str, Course], only) -> list[str]:
 def requested_rows(run_dir: Path, ground: str, only) -> list[str] | None:
     """The rows a request runs, read from run.json without loading a model.
     None for a robot with no pinned inputs: its catalogue needs the model."""
-    params = spec.params_for(run_robot(battery._load_run(Path(run_dir))))
+    params = spec.params_for(run_robot(run_record.load_run(Path(run_dir))))
     if params is None:
         return None
     return select_rows(families.catalogue(params, ground), only)
@@ -259,7 +260,7 @@ def is_current(out: Path, *, run_dir: Path, ground: str, seeds: int, seed_base: 
         return False, f"it is not readable JSON: {exc}"
     if not isinstance(doc, dict):
         return False, "it does not hold a JSON object"
-    run = battery._load_run(run_dir)
+    run = run_record.load_run(run_dir)
     robot = run_robot(run)
     params = spec.params_for(robot)
     if params is None:
@@ -556,7 +557,7 @@ def run_courses(run_dir: Path, *, ground: str = "flat", seeds: int = spec.SEEDS,
 
     from humanoid_lab.eval.courses import lane
 
-    run = battery._load_run(run_dir)
+    run = run_record.load_run(run_dir)
     robot = run_robot(run)
     newest_checkpoint(run_dir, run)
     params = spec.params_for(robot)
@@ -941,7 +942,7 @@ def main(argv=None) -> int:
         # CLI's exit 2 independent of it.
         requested_rows(args.run, args.ground, args.only)
         require_cpu()
-        newest_checkpoint(args.run, battery._load_run(args.run))
+        newest_checkpoint(args.run, run_record.load_run(args.run))
         doc = run_courses(
             args.run, ground=args.ground, seeds=args.seeds, seed_base=args.seed_base,
             only=args.only, extra_env_overrides=extra, workers=args.workers,
