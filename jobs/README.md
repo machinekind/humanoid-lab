@@ -45,36 +45,17 @@ A payload promises:
 
 ## Measuring every model
 
-Every trained run gets the standard evals: `courses.json`, `battery.json`
-and `eval_report.md`. `eval_runs.sh` runs them on CPU for the runs named in
-`RUNS`. It needs no GPU.
+For a Brax or Torch run, activate the project venv at the repository root
+and run `RUNS=walk_a ./jobs/eval_runs.sh`. This writes `courses.json`,
+`battery.json` and `eval_report.md` on CPU. To measure several runs, set
+`RUNS="walk_a walk_b"`.
 
-`train.sh` measures the run it trains whenever the training call returns,
-whatever its exit code. `EVAL=false` turns that off. When the training
-exits 0 and its evals then fail or time out, `train.sh` exits 75.
-`train_chain.sh` exits 75 when phase B succeeds after a phase A that exited
-75.
+After a training chain, name the phases that produced a run record, e.g.
+`RUNS="walk_a walk" ./jobs/eval_runs.sh`. Evaluation requires `run.json`
+and a complete newest checkpoint. Wait for the last save before comparing
+runs. Brax writes the record at the end. Torch also writes it at the start.
 
-A payload killed with its process group cannot measure its own run. A
-deadline stop kills it that way. The caller therefore has one more duty.
-After every training payload ends, by any path, it runs
-`RUNS=<runs> ./jobs/eval_runs.sh` for every run dir the payload trained.
-For `train_chain.sh` those are `<RUN_NAME>_a` and `<RUN_NAME>`. A phase B
-that never started has no `run.json`. It is SKIPPED, and a SKIPPED run makes
-the call exit 1. So the caller names only the run dirs that exist. A kill
-during `train.sh`'s eval stage ends the stage too, so no eval of the payload
-outlives it to race that call. The call also completes a run after a 75.
-The run needs a `run.json` first. When the trainer died before writing one,
-the caller writes it. When `train.sh` already measured the run, the call
-finds every file current and exits in seconds.
-
-`RUNS=all CHECK=true ./jobs/eval_runs.sh` is the audit. It runs no eval. It
-lists every run whose `courses.json` is missing or not current, and every
-`battery.json` missing a scenario or measured with different checkpoint or
-configuration hashes, and every run dir with a complete
-checkpoint but no `run.json`. It exits 1 when it lists
-anything. `RUNS=all ./jobs/eval_runs.sh` measures every run that lacks
-current results.
-
-`eval_runs.sh` and the eval stage in `train.sh` write only under `runs/`.
-Neither submits a job.
+`RUNS=all CHECK=true ./jobs/eval_runs.sh` audits the measurements without
+loading models. It exits 1 on missing or stale results or on a checkpoint
+without a run record. `RUNS=all ./jobs/eval_runs.sh` refreshes stale results
+and rebuilds reports. Use `REDO=true` to repeat every measurement.

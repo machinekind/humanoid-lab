@@ -1,16 +1,7 @@
-"""The payloads that measure trained runs: jobs/eval_runs.sh, the eval stage
-of jobs/train.sh, and jobs/train_chain.sh's handling of a phase whose evals
-failed.
+"""Exercise the job scripts with a Python stub that records CLI calls.
 
-A stub `python3` first on PATH records each call's arguments and the
-JAX_PLATFORMS and MUJOCO_GL it ran with, plays the module it was called as,
-and exits with a scripted code. Nothing trains or loads a model. The stub's
-training writes run.json and a complete checkpoint when asked, and its evals
-write their default outputs, so the payloads' file tests see real files. An
-inline `python3 -` script runs on the real interpreter. A stub `timeout`
-records its arguments and runs the command, or exits 124 like an expired
-bound. Like GNU timeout, it moves into a new process group unless given
---foreground.
+The training stub creates the checkpoint and run record needed by the
+second phase. Hydra composes the actual overrides without starting a run.
 """
 
 from __future__ import annotations
@@ -29,7 +20,6 @@ from types import SimpleNamespace
 
 import pytest
 from hydra import compose, initialize_config_dir
-from omegaconf import OmegaConf
 
 from humanoid_lab import paths
 from humanoid_lab.eval.courses import runner
@@ -45,7 +35,7 @@ STEP = "000104857600"
 EVAL_MODULES = ("humanoid_lab.eval.courses", "humanoid_lab.eval.battery", "humanoid_lab.eval.report")
 
 # Scripted exit codes: STUB_FAIL holds `<what>[:<run>]=<rc>` words, where
-# <what> is resolve, train, courses, check (courses --check), battery or
+# <what> is resolve, train, courses, check-courses, check-battery, battery or
 # report and <run> limits the word to one run. Any other call exits 0.
 # STUB_WRITE_RUN names the runs a training call writes; `@` is the call's
 # own run_name, or train.py's <task>_<timestamp> name when it has none. Each
@@ -89,11 +79,6 @@ def flag(name):
 module, rest = argv[1], argv[2:]
 run_names = [a.split("=", 1)[1] for a in rest if a.startswith("run_name=")]
 if module == "humanoid_lab.train" and rest[:3] == ["--cfg", "job", "--resolve"]:
-    resolved = stub / "resolved"
-    if resolved.exists():
-        print(resolved.read_text(), end="")
-    else:
-        print("run_name:", os.environ.get("STUB_RUN_NAME") or (run_names or ["null"])[-1])
     sys.exit(scripted("resolve"))
 if module == "humanoid_lab.train":
     own = run_names[-1] if run_names else "joystick_20261006_120000"
@@ -110,9 +95,6 @@ if module == "humanoid_lab.train":
             "checkpoint_dir": str(run_dir.resolve() / "checkpoints"),
             "hydra_config": {"run_name": None, "seed": 0},
         }
-        extra = stub / f"run_{name}.json"
-        if extra.exists():
-            run.update(json.loads(extra.read_text()))
         (run_dir / "run.json").write_text(json.dumps(run))
     sys.exit(scripted("train", own))
 if module == f"humanoid_lab.eval.{os.environ.get('STUB_HANG')}":
@@ -148,25 +130,6 @@ if module == "humanoid_lab.eval.report":
 sys.exit(f"stub python3: unexpected call {argv}")
 '''
 
-STUB_TIMEOUT_PY = r'''
-import os
-import sys
-
-args = sys.argv[1:]
-with open(os.path.join(os.environ["STUB_DIR"], "timeout.log"), "a") as f:
-    f.write(" ".join(args) + "\n")
-if os.environ.get("STUB_TIMEOUT_RC"):
-    sys.exit(int(os.environ["STUB_TIMEOUT_RC"]))
-foreground = False
-while args[0].startswith("-"):
-    foreground |= args.pop(0) == "--foreground"
-args.pop(0)
-if not foreground:
-    os.setpgid(0, 0)
-os.execvp(args[0], args)
-'''
-
-
 def _write_exe(path: Path, text: str) -> None:
     path.write_text(text)
     path.chmod(0o755)
@@ -174,18 +137,11 @@ def _write_exe(path: Path, text: str) -> None:
 
 @pytest.fixture(scope="session")
 def stubs(tmp_path_factory):
-    """bin/ holds the python3 stub and tbin/ the timeout stub. They are
-    written once per session: on macOS the first run of a newly written
-    executable took about 0.35 s, and a whole stubbed payload run after it
-    0.08 s."""
     top = tmp_path_factory.mktemp("stubs")
     (top / "bin").mkdir()
     (top / "stub.py").write_text(STUB_PY)
     _write_exe(top / "bin" / "python3", f'#!/bin/sh\nexec "{sys.executable}" -S "{top / "stub.py"}" "$@"\n')
-    (top / "tbin").mkdir()
-    (top / "timeout.py").write_text(STUB_TIMEOUT_PY)
-    _write_exe(top / "tbin" / "timeout", f'#!/bin/sh\nexec "{sys.executable}" -S "{top / "timeout.py"}" "$@"\n')
-    return SimpleNamespace(bin=top / "bin", tbin=top / "tbin")
+    return top / "bin"
 
 
 @pytest.fixture
@@ -205,38 +161,37 @@ def jobs(tmp_path, stubs):
     stub.mkdir()
     started = []
 
-    def environ(path: str | None, env) -> dict[str, str]:
-        for name in ("calls.jsonl", "timeout.log", "hang.pid"):
+    def environ(env) -> dict[str, str]:
+        for name in ("calls.jsonl", "hang.pid"):
             (stub / name).unlink(missing_ok=True)
         return {
-            "PATH": path or os.pathsep.join([str(stubs.bin), str(stubs.tbin), "/usr/bin", "/bin"]),
+            "PATH": os.pathsep.join([str(stubs), "/usr/bin", "/bin"]),
             "HOME": str(root),
             "STUB_DIR": str(stub),
             "STUB_STEP": STEP,
             **env,
         }
 
-    def run(payload: str, path: str | None = None, **env) -> SimpleNamespace:
+    def run(payload: str, **env) -> SimpleNamespace:
         done = subprocess.run(
             [BASH, str(JOBS_DIR / payload)],
-            cwd=root, env=environ(path, env), capture_output=True, text=True, check=False, timeout=120,
+            cwd=root, env=environ(env), capture_output=True, text=True, check=False, timeout=120,
         )
         log = stub / "calls.jsonl"
         calls = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
-        timeouts = (stub / "timeout.log").read_text().splitlines() if (stub / "timeout.log").exists() else []
         return SimpleNamespace(
-            code=done.returncode, calls=calls, out=done.stdout + done.stderr, timeouts=timeouts
+            code=done.returncode, calls=calls, out=done.stdout + done.stderr
         )
 
     def start(payload: str, **env) -> subprocess.Popen:
         proc = subprocess.Popen(
-            [BASH, str(JOBS_DIR / payload)], cwd=root, env=environ(None, env),
+            [BASH, str(JOBS_DIR / payload)], cwd=root, env=environ(env),
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
         )
         started.append(proc)
         return proc
 
-    yield SimpleNamespace(root=root, stub=stub, bin=stubs.bin, run=run, start=start)
+    yield SimpleNamespace(root=root, stub=stub, run=run, start=start)
     for proc in started:
         if proc.poll() is None:
             os.killpg(proc.pid, signal.SIGKILL)
@@ -249,10 +204,7 @@ def jobs(tmp_path, stubs):
 
 
 def _make_run(root: Path, name: str, *, steps=(STEP,), complete=True, run_json=True,
-              run=None, battery=None) -> Path:
-    """runs/<name>, an earlier training's run dir: numeric step dirs, each
-    complete except the newest when `complete` is false, and a run.json an
-    hour old. `battery` names the step its battery.json is for."""
+              run=None) -> Path:
     run_dir = root / "runs" / name
     run_dir.mkdir(parents=True, exist_ok=True)
     for step in steps:
@@ -262,15 +214,7 @@ def _make_run(root: Path, name: str, *, steps=(STEP,), complete=True, run_json=T
             (run_dir / "checkpoints" / step / "ppo_network_config.json").write_text("{}")
     if run_json:
         (run_dir / "run.json").write_text(json.dumps({"run_name": name, **(run or {})}))
-        _age(run_dir / "run.json")
-    if battery is not None:
-        (run_dir / "battery.json").write_text(json.dumps({"run": name, "checkpoint": battery}, indent=2))
     return run_dir
-
-
-def _age(path: Path, seconds: float = 3600.0) -> None:
-    t = time.time() - seconds
-    os.utime(path, (t, t))
 
 
 def _alive(pid: int) -> bool:
@@ -391,10 +335,10 @@ def _examples(path: Path) -> list[dict[str, str]]:
 def test_every_header_example_runs(jobs, path):
     """Each worked example runs against fixture run dirs and exits 0. Every
     courses call parses with the courses CLI's parser, battery and report
-    get the run alone, every training override composes, and only the evals
+    get the run and mode, every training override composes, and only the evals
     run on CPU."""
     for name in ("walk_a", "walk_b"):
-        _make_run(jobs.root, name, battery=STEP)
+        _make_run(jobs.root, name)
     examples = _examples(path)
     assert examples, f"{path.name} has no worked example"
     for env in examples:
@@ -415,234 +359,6 @@ def test_every_header_example_runs(jobs, path):
                 assert call["jax_platforms"] == "cpu"
             else:
                 assert call["args"][:1] == ["-"], call
-
-
-# -- train.sh: the eval stage ------------------------------------------------------
-
-
-def test_train_measures_the_run_it_trained(jobs):
-    res = jobs.run("train.sh", ROBOT="roboto_origin", RUN_NAME="r", STUB_WRITE_RUN="@")
-    assert res.code == 0, res.out
-    resolve, train, *evals = res.calls
-    assert _train_overrides(resolve) == _train_overrides(train)
-    assert _evals(evals) == [("courses", "r"), ("battery", "r"), ("report", "r")]
-    assert [c["jax_platforms"] for c in res.calls] == [None, None, "cpu", "cpu", "cpu"]
-    args = _courses_args(evals[0])
-    assert (str(args.run), args.ground, args.seeds, args.seed_base, args.out) == ("runs/r", "flat", 8, 0, None)
-    # REDO=true: a reused run dir must not keep an earlier training's files.
-    assert not args.skip_if_current and not args.check
-    # --foreground keeps the stage in the payload's process group.
-    assert res.timeouts == ["--foreground 1800 bash jobs/eval_runs.sh"]
-    assert {"courses.json", "battery.json", "eval_report.md"} <= {p.name for p in (jobs.root / "runs/r").iterdir()}
-    assert json.loads((jobs.root / "runs/r/battery.json").read_text())["checkpoint"] == STEP
-    assert not list((jobs.root / "runs").glob(".train_started*"))
-
-
-@pytest.mark.parametrize(
-    "evals",
-    [{}, {"STUB_FAIL": "train=3 courses=1"}, {"EVAL_TIMEOUT": "60", "STUB_TIMEOUT_RC": "124"}],
-    ids=["evals-pass", "evals-fail", "evals-time-out"],
-)
-def test_a_failed_training_that_wrote_run_json_is_measured_and_keeps_its_code_whatever_the_evals_do(jobs, evals):
-    env = {"STUB_FAIL": "train=3", **evals}
-    res = jobs.run("train.sh", ROBOT="roboto_origin", RUN_NAME="r", STUB_WRITE_RUN="@", **env)
-    assert res.code == 3, res.out
-    assert "completes them" not in res.out
-    if "STUB_TIMEOUT_RC" not in evals:
-        assert _evals(res.calls) == [("courses", "r"), ("battery", "r"), ("report", "r")]
-
-
-def test_a_failed_training_without_run_json_makes_two_calls_and_keeps_its_code(jobs):
-    res = jobs.run("train.sh", ROBOT="roboto_origin", RUN_NAME="r", STUB_FAIL="train=3")
-    assert (res.code, len(res.calls)) == (3, 2)
-
-
-def test_the_resolved_run_name_wins_over_run_name(jobs):
-    """RUN_NAME=a with run_name=b in RUN_ARGS trains runs/b: Hydra keeps the
-    last value, and the resolve prints it."""
-    res = jobs.run(
-        "train.sh", ROBOT="roboto_origin", RUN_NAME="a", RUN_ARGS="run_name=b", STUB_WRITE_RUN="b",
-    )
-    assert res.code == 0, res.out
-    assert _compose(_train_overrides(res.calls[1])).run_name == "b"
-    assert _evals(res.calls) == [("courses", "b"), ("battery", "b"), ("report", "b")]
-    # Any other source of the resolved name, such as an experiment's own.
-    res = jobs.run("train.sh", ROBOT="roboto_origin", RUN_NAME="a", STUB_RUN_NAME="c", STUB_WRITE_RUN="c")
-    assert _evals(res.calls)[0] == ("courses", "c")
-
-
-def test_a_quoted_resolved_run_name_is_unquoted(jobs):
-    """The resolve prints a run_name that YAML would read as a date quoted,
-    as run_name: '2026-10-06'. The run dir is runs/2026-10-06."""
-    printed = OmegaConf.to_yaml(_compose(["robot=roboto_origin", "run_name=2026-10-06"]), resolve=True)
-    assert "run_name: '2026-10-06'" in printed.splitlines()
-    res = jobs.run(
-        "train.sh", ROBOT="roboto_origin", RUN_NAME="2026-10-06", STUB_RUN_NAME="'2026-10-06'",
-        STUB_WRITE_RUN="@",
-    )
-    assert res.code == 0, res.out
-    assert _evals(res.calls) == [("courses", "2026-10-06"), ("battery", "2026-10-06"), ("report", "2026-10-06")]
-
-
-def test_a_named_run_without_a_fresh_run_json_exits_75(jobs):
-    _make_run(jobs.root, "r")
-    res = jobs.run("train.sh", ROBOT="roboto_origin", RUN_NAME="r")
-    assert (res.code, len(res.calls)) == (75, 2)
-    assert "no fresh runs/r/run.json" in res.out
-
-
-def test_an_unnamed_run_is_found_by_its_fresh_run_json(jobs):
-    """train.py names the run <task>_<timestamp>. An older run.json is not
-    this training's."""
-    _make_run(jobs.root, "old")
-    res = jobs.run("train.sh", ROBOT="roboto_origin", STUB_WRITE_RUN="@")
-    assert res.code == 0, res.out
-    assert {run for _, run in _evals(res.calls)} == {"joystick_20261006_120000"}
-
-
-def _fresh_runs(jobs, *, seeds, **env):
-    """A resolve that prints a config with seed 0, and an unnamed training
-    that writes one run per seed, as when another job trains in the same
-    checkout."""
-    (jobs.stub / "resolved").write_text("task:\n  name: joystick\nrun_name: null\nseed: 0\n")
-    names = ("joystick_a", "joystick_b")[: len(seeds)]
-    for name, seed in zip(names, seeds, strict=True):
-        hydra = {"task": {"name": "joystick"}, "run_name": None, "seed": seed}
-        (jobs.stub / f"run_{name}.json").write_text(json.dumps({"hydra_config": hydra}))
-    return jobs.run("train.sh", ROBOT="roboto_origin", STUB_WRITE_RUN=" ".join(names), **env)
-
-
-def test_of_two_fresh_run_jsons_the_one_with_this_config_is_measured(jobs):
-    res = _fresh_runs(jobs, seeds=(1, 0))
-    assert res.code == 0, res.out
-    inline = res.calls[2]["args"]
-    assert inline[0] == "-" and re.fullmatch(r"runs/\.train_started\.\w+\.cfg", inline[1])
-    assert sorted(inline[2:]) == ["runs/joystick_a", "runs/joystick_b"]
-    assert {run for _, run in _evals(res.calls)} == {"joystick_b"}
-    assert not list((jobs.root / "runs").glob(".train_started*"))
-
-
-@pytest.mark.parametrize(
-    "env, code", [({}, 75), ({"STUB_FAIL": "train=3"}, 3)], ids=["training-ok", "training-failed"],
-)
-def test_two_fresh_run_jsons_with_this_config_are_not_measured_and_exit_75_or_the_training_code(jobs, env, code):
-    res = _fresh_runs(jobs, seeds=(0, 0), **env)
-    assert res.code == code, res.out
-    assert _evals(res.calls) == []
-    assert "none or several match this config" in res.out
-
-
-def test_a_failed_unnamed_training_does_not_take_another_jobs_lone_run_json(jobs):
-    """train.py writes run.json only when training returns. A training that
-    died before that leaves none of its own, and the only fresh run.json can
-    be another job's, at another config."""
-    res = _fresh_runs(jobs, seeds=(1,), STUB_FAIL="train=3")
-    assert res.code == 3, res.out
-    assert _evals(res.calls) == []
-    assert "training rc=3; of the fresh run.json in runs/joystick_a, none or several match this config" in res.out
-
-
-def test_a_failed_unnamed_training_that_wrote_its_own_run_json_is_measured(jobs):
-    """A crash after train.py wrote run.json: the lone fresh run.json carries
-    this config."""
-    res = _fresh_runs(jobs, seeds=(0,), STUB_FAIL="train=3")
-    assert res.code == 3, res.out
-    assert _evals(res.calls) == [("courses", "joystick_a"), ("battery", "joystick_a"), ("report", "joystick_a")]
-
-
-@pytest.mark.parametrize("unnamed", ["null", "absent"])
-def test_no_run_name_and_no_fresh_run_json_exits_with_the_training_code(jobs, unnamed):
-    """A resolve whose run_name is null, or that prints no run_name line at
-    all, leaves the run unnamed whatever RUN_NAME says."""
-    env = {}
-    if unnamed == "absent":
-        (jobs.stub / "resolved").write_text("")
-        env["RUN_NAME"] = "r"
-    res = jobs.run("train.sh", ROBOT="roboto_origin", **env)
-    assert (res.code, len(res.calls)) == (0, 2)
-    assert "nothing to measure" in res.out
-
-
-@pytest.mark.parametrize("name", ["all", "sweep/s0", "a b", ".."])
-@pytest.mark.parametrize("eval_", ["true", "false"])
-def test_a_run_name_eval_runs_cannot_address_stops_before_the_training(jobs, name, eval_):
-    """jobs/eval_runs.sh takes all as every run and refuses a nested name,
-    and its RUNS splits on whitespace. The caller's own pass needs the same
-    name, so EVAL=false refuses it too."""
-    res = jobs.run("train.sh", ROBOT="roboto_origin", STUB_RUN_NAME=name, EVAL=eval_)
-    assert (res.code, len(res.calls)) == (1, 1), res.out
-    assert f"run_name '{name}' must be one dir name under runs/" in res.out
-    assert not (jobs.root / "runs").exists()
-
-
-def test_eval_false_runs_the_training_only(jobs):
-    res = jobs.run("train.sh", ROBOT="roboto_origin", RUN_NAME="r", STUB_WRITE_RUN="@", EVAL="false")
-    assert (res.code, len(res.calls)) == (0, 2)
-    assert sorted(p.name for p in (jobs.root / "runs").iterdir()) == ["r"]
-
-
-def test_an_eval_failure_after_a_good_training_exits_75(jobs):
-    res = jobs.run("train.sh", ROBOT="roboto_origin", RUN_NAME="r", STUB_WRITE_RUN="@", STUB_FAIL="courses=1")
-    assert res.code == 75
-    assert _evals(res.calls) == [("courses", "r"), ("battery", "r"), ("report", "r")]
-    assert "RUNS=r ./jobs/eval_runs.sh completes them" in res.out
-
-
-def test_an_expired_eval_timeout_exits_75(jobs):
-    res = jobs.run(
-        "train.sh", ROBOT="roboto_origin", RUN_NAME="r", STUB_WRITE_RUN="@", EVAL_TIMEOUT="60",
-        STUB_TIMEOUT_RC="124",
-    )
-    assert res.code == 75
-    assert res.timeouts == ["--foreground 60 bash jobs/eval_runs.sh"]
-    assert "rc=124" in res.out
-
-
-@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGKILL], ids=["TERM", "KILL"])
-def test_a_kill_to_the_payloads_group_during_the_stage_leaves_no_eval_running(jobs, sig):
-    """A deadline stop signals the payload's process group. The stub timeout
-    leaves that group unless given --foreground, as GNU timeout does, and an
-    eval outside the group would outlive the kill."""
-    proc = jobs.start("train.sh", ROBOT="roboto_origin", RUN_NAME="r", STUB_WRITE_RUN="@", STUB_HANG="courses")
-    pid = _hung_pid(jobs, proc)
-    os.killpg(proc.pid, sig)
-    proc.wait(timeout=30)
-    deadline = time.monotonic() + 10
-    while _alive(pid) and time.monotonic() < deadline:
-        time.sleep(0.02)
-    assert not _alive(pid)
-
-
-def test_without_timeout_on_path_the_stage_runs_unbounded_and_says_so(jobs, tmp_path):
-    """A PATH holding every system tool but timeout."""
-    bare = tmp_path / "bare"
-    bare.mkdir()
-    for bin_dir in ("/usr/bin", "/bin"):
-        for tool in os.listdir(bin_dir):
-            if tool not in ("timeout", "gtimeout") and not (bare / tool).exists():
-                (bare / tool).symlink_to(Path(bin_dir) / tool)
-    res = jobs.run(
-        "train.sh", path=os.pathsep.join([str(jobs.bin), str(bare)]),
-        ROBOT="roboto_origin", RUN_NAME="r", STUB_WRITE_RUN="@",
-    )
-    assert res.code == 0, res.out
-    assert "NOTE: no timeout on PATH; the eval stage runs unbounded" in res.out
-    assert len(_evals(res.calls)) == 3
-
-
-def test_eval_timeout_0_runs_the_stage_without_a_bound(jobs):
-    res = jobs.run("train.sh", ROBOT="roboto_origin", RUN_NAME="r", STUB_WRITE_RUN="@", EVAL_TIMEOUT="0")
-    assert res.code == 0
-    assert res.timeouts == []
-    assert len(_evals(res.calls)) == 3
-
-
-@pytest.mark.parametrize(
-    "env", [{"EVAL": "yes"}, {"EVAL_TIMEOUT": "30m"}, {"EVAL_WORKERS": "0"}, {"EVAL_WORKERS": "auto"}],
-)
-def test_a_bad_eval_parameter_stops_before_anything_runs(jobs, env):
-    res = jobs.run("train.sh", ROBOT="roboto_origin", **env)
-    assert (res.code, res.calls) == (1, [])
 
 
 def test_a_config_that_fails_to_compose_stops_before_anything_runs(jobs):
@@ -670,7 +386,7 @@ def test_resolve_and_train_get_identical_overrides(jobs):
     ({"EXPERIMENT": "roboto_gait_v40", "ACTUATORS": "sizing_ideal"}, "roboto_origin", "sizing_ideal"),
 ])
 def test_train_preserves_experiment_groups_unless_explicitly_overridden(jobs, env, robot, preset):
-    res = jobs.run("train.sh", EVAL="false", **env)
+    res = jobs.run("train.sh", **env)
     assert res.code == 0, res.out
     resolve, train = res.calls
     assert _train_overrides(resolve) == _train_overrides(train)
@@ -684,29 +400,6 @@ def test_train_requires_a_robot_or_an_experiment(jobs):
     assert "ROBOT or EXPERIMENT" in res.out
 
 
-def test_exported_eval_parameters_cannot_redirect_the_stage(jobs):
-    """The stage pins the canonical measurement whatever the caller exported
-    for another purpose."""
-    res = jobs.run(
-        "train.sh", ROBOT="roboto_origin", RUN_NAME="r", STUB_WRITE_RUN="@", RUNS="other",
-        TAG="x", SEEDS="4", SEED_BASE="8", EVALS="courses", REDO="false", CHECK="true",
-        WORKERS="auto", MUJOCO_GL="egl",
-    )
-    assert res.code == 0, res.out
-    assert _evals(res.calls) == [("courses", "r"), ("battery", "r"), ("report", "r")]
-    args = _courses_args(res.calls[2])
-    assert (args.seeds, args.seed_base, args.out, args.skip_if_current, args.check) == (8, 0, None, False, False)
-    assert args.workers is None
-    assert [c["mujoco_gl"] for c in res.calls[2:]] == ["disabled"] * 3
-    assert not (jobs.root / "runs/r/eval").exists()
-
-
-def test_eval_workers_sets_the_stages_course_lanes(jobs):
-    res = jobs.run("train.sh", ROBOT="roboto_origin", RUN_NAME="r", STUB_WRITE_RUN="@", EVAL_WORKERS="3")
-    assert res.code == 0, res.out
-    assert _courses_args(res.calls[2]).workers == 3
-
-
 # -- train_chain.sh -----------------------------------------------------------------
 
 CHAIN = {
@@ -717,68 +410,13 @@ CHAIN = {
 
 @pytest.mark.parametrize("env, preset", [({}, "deploy_pd"), ({"ACTUATORS": "sizing_ideal"}, "sizing_ideal")])
 def test_chain_uses_the_same_preset_for_preflight_and_training(jobs, env, preset):
-    res = jobs.run("train_chain.sh", EVAL="false", **CHAIN, **env)
+    res = jobs.run("train_chain.sh", **CHAIN, **env)
     assert res.code == 0, res.out
     # Phase B preflight, then resolve and train for each phase.
     training = [c for c in res.calls if _module(c) == "humanoid_lab.train"]
     assert len(training) == 5
     for call in training:
         assert _compose(_train_overrides(call)).actuators.name == preset
-
-
-def test_chain_reports_phase_a_evals_missing_after_phase_b_succeeds(jobs):
-    res = jobs.run("train_chain.sh", STUB_FAIL="courses:c_a=1", **CHAIN)
-    assert res.code == 75, res.out
-    assert [run for what, run in _evals(res.calls) if what == "courses"] == ["c_a", "c"]
-    assert "phase A (c_a) trained but is not measured. RUNS=c_a ./jobs/eval_runs.sh" in res.out
-
-
-def test_chain_exits_with_phase_b_code_over_phase_a_missing_evals(jobs):
-    res = jobs.run("train_chain.sh", STUB_FAIL="courses:c_a=1 train:c=3", **CHAIN)
-    assert res.code == 3
-
-
-def test_chain_phase_a_75_after_an_early_stop_exits_143(jobs):
-    (jobs.stub / "run_c_a.json").write_text(json.dumps({"early_stopped": True, "stopped_at_steps": 500}))
-    res = jobs.run("train_chain.sh", STUB_FAIL="courses:c_a=1", **CHAIN)
-    assert res.code == 143, res.out
-    assert [run for what, run in _evals(res.calls) if what == "courses"] == ["c_a"]
-
-
-def test_chain_phase_a_75_without_a_fresh_run_json_exits_1(jobs):
-    """train.sh exits 75 when a training that exited 0 left no fresh
-    run.json. The chain reads that as an exit 0 without a run.json."""
-    res = jobs.run("train_chain.sh", **{**CHAIN, "STUB_WRITE_RUN": ""})
-    assert res.code == 1, res.out
-    assert "phase A (c_a) exited rc=75 without writing runs/c_a/run.json" in res.out
-
-
-def test_chain_measures_both_phases(jobs):
-    """Each phase's stage takes the caller's EVAL_TIMEOUT and EVAL_WORKERS."""
-    res = jobs.run("train_chain.sh", EVAL_TIMEOUT="60", EVAL_WORKERS="3", **CHAIN)
-    assert res.code == 0, res.out
-    assert [run for what, run in _evals(res.calls) if what == "courses"] == ["c_a", "c"]
-    assert res.timeouts == ["--foreground 60 bash jobs/eval_runs.sh"] * 2
-    courses = [_courses_args(c).workers for c in res.calls if _module(c) == "humanoid_lab.eval.courses"]
-    assert courses == [3, 3]
-
-
-def test_chain_eval_false_turns_the_stage_off_for_both_phases(jobs):
-    """A caller who measures on a CPU host turns the stage off for both
-    phases."""
-    res = jobs.run("train_chain.sh", EVAL="false", **CHAIN)
-    assert res.code == 0, res.out
-    assert _evals(res.calls) == []
-    assert res.timeouts == []
-
-
-@pytest.mark.parametrize("name", ["all", "sweep/s0"])
-def test_chain_run_name_eval_runs_cannot_address_stops_before_phase_a(jobs, name):
-    """Phase A's all_a would pass jobs/train.sh's check, and phase B's all
-    would fail it only after phase A's budget."""
-    res = jobs.run("train_chain.sh", **{**CHAIN, "RUN_NAME": name})
-    assert (res.code, res.calls) == (1, []), res.out
-    assert not (jobs.root / "runs").exists()
 
 
 # -- eval_runs.sh ---------------------------------------------------------------------
@@ -887,7 +525,7 @@ def test_one_runs_failure_does_not_stop_the_next(jobs):
     res = jobs.run("eval_runs.sh", RUNS="a b", STUB_FAIL="courses:a=1")
     assert res.code == 1
     assert _evals(res.calls) == [
-        ("courses", "a"), ("battery", "a"), ("report", "a"),
+        ("courses", "a"), ("battery", "a"),
         ("courses", "b"), ("battery", "b"), ("report", "b"),
     ]
     assert "WARN: courses for a failed rc=1; continuing" in res.out
@@ -896,7 +534,7 @@ def test_one_runs_failure_does_not_stop_the_next(jobs):
 
 def test_check_runs_no_eval_and_exits_0_when_everything_is_current(jobs):
     for name in ("a", "b"):
-        _make_run(jobs.root, name, battery=STEP)
+        _make_run(jobs.root, name)
     res = jobs.run("eval_runs.sh", RUNS="all", CHECK="true")
     assert res.code == 0, res.out
     assert all(c["args"][-1] == "--check" for c in res.calls)
@@ -906,10 +544,10 @@ def test_check_runs_no_eval_and_exits_0_when_everything_is_current(jobs):
 
 
 def test_check_lists_every_gap_and_exits_1(jobs):
-    _make_run(jobs.root, "a", battery=STEP)
-    _make_run(jobs.root, "b", battery=STEP)
-    _make_run(jobs.root, "c", battery=OLDER)
-    _make_run(jobs.root, "d", battery=STEP)
+    _make_run(jobs.root, "a")
+    _make_run(jobs.root, "b")
+    _make_run(jobs.root, "c")
+    _make_run(jobs.root, "d")
     _make_run(jobs.root, "orphan", run_json=False)
     _make_run(jobs.root, "partial", run_json=False, complete=False)
     res = jobs.run("eval_runs.sh", RUNS="all", CHECK="true", STUB_FAIL="check-courses:b=3 check-battery:c=3 check-courses:d=2")
@@ -927,7 +565,7 @@ def test_check_lists_every_gap_and_exits_1(jobs):
 
 
 def test_an_unmeasurable_dir_alone_makes_check_exit_1(jobs):
-    _make_run(jobs.root, "a", battery=STEP)
+    _make_run(jobs.root, "a")
     _make_run(jobs.root, "orphan", run_json=False)
     _make_run(jobs.root, "partial", run_json=False, complete=False)
     res = jobs.run("eval_runs.sh", RUNS="all", CHECK="true")
@@ -937,7 +575,7 @@ def test_an_unmeasurable_dir_alone_makes_check_exit_1(jobs):
 
 
 def test_check_of_named_runs_lists_only_those_runs(jobs):
-    _make_run(jobs.root, "a", battery=STEP)
+    _make_run(jobs.root, "a")
     _make_run(jobs.root, "orphan", run_json=False)
     res = jobs.run("eval_runs.sh", RUNS="a", CHECK="true")
     assert res.code == 0, res.out

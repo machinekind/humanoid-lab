@@ -1,11 +1,8 @@
 #!/usr/bin/env bash
 # The standard evals of trained runs: the course benchmark, the battery and
-# the report. jobs/train.sh runs this on the run it trains (EVAL). The
-# caller runs it after every training payload ends, by any path, on each run
-# the payload trained: a payload killed with its process group cannot
-# measure its own run (jobs/README.md). Run it directly for runs that
-# predate that, after a catalogue change, for a replicate at another seed
-# base, or with CHECK=true to list what is not measured.
+# the report. Run this after a Brax or Torch training, after a catalogue
+# change, for a replicate at another seed base, or with CHECK=true to
+# list missing measurements.
 #
 # This is a payload. jobs/README.md states the contract it is written
 # against. The caller has put the checkout in place, made the repo root the
@@ -15,11 +12,9 @@
 #
 # A run is measurable when runs/<run>/run.json exists and the largest
 # numeric step dir under runs/<run>/checkpoints/ holds
-# ppo_network_config.json, which brax writes last in a save. train.py
-# writes run.json only when training returns or stops early, so a
-# still-running training is SKIPPED. A killed run is measured on its newest
-# checkpoint once its caller has written a run.json. A status field in
-# run.json, when present, is not read.
+# ppo_network_config.json, which brax writes last in a save. Brax writes
+# run.json when training returns or stops early. Torch writes it at the
+# start and again at the end. No status field gates measurement.
 #
 # Parameters:
 #   RUNS       run dir names under runs/, space separated, or all for every
@@ -46,7 +41,7 @@
 # (--skip-if-current, --check): the same catalogue, checkpoint files, seeds
 # and rows, and the same run configuration. The battery CLI checks all
 # scenarios and the same checkpoint and configuration hashes. The
-# report loads no model and is rendered on every pass. CHECK audits the
+# report loads no model and follows successful measurements. CHECK audits the
 # courses and battery words of EVALS, and with TAG set the tagged file.
 #
 # Two runs:
@@ -62,8 +57,9 @@
 #   RUNS=all CHECK=true ./jobs/eval_runs.sh
 #
 # Partial-failure policy: every run is attempted, and one run's failure does
-# not stop the next. A run named in RUNS with no run.json, or with no
-# complete newest checkpoint, is SKIPPED and counts as a failure. The last
+# not stop the next. A failed measurement skips the report for that run
+# to avoid presenting an earlier result as new. A run with no run.json or no
+# complete newest checkpoint is SKIPPED and counts as a failure. The last
 # line lists measured, skipped and failed runs. The exit code is 0 only
 # when every eval of every run succeeded or was already current, otherwise
 # 1. With CHECK=true it is 0 only when nothing was listed. A bad parameter
@@ -276,6 +272,10 @@ for m in ${members[@]:+"${members[@]}"}; do
 
     n_failed="${#failed[@]}"
     for w in "${eval_words[@]}"; do
+        if [ "$w" = report ] && [ "${#failed[@]}" -ne "$n_failed" ]; then
+            echo "SKIPPED: report for $m after a failed measurement"
+            continue
+        fi
         eval_args "$w" "$m"
         if [ "$w" != report ] && [ "$REDO" = false ]; then
             args+=(--skip-if-current)
