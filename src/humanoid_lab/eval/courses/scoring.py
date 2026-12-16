@@ -45,6 +45,7 @@ import numpy as np
 from humanoid_lab.envs.progress import SPEED_DEADBAND
 from humanoid_lab.eval.battery import vibration_index, yaw_progress_deg
 from humanoid_lab.eval.courses import follower
+from humanoid_lab.eval.courses.results import score_summary
 from humanoid_lab.eval.courses.spec import (
     MIN_MOVING_SEC,
     MIN_SCORE_SEC,
@@ -59,8 +60,6 @@ from humanoid_lab.eval.courses.spec import (
 )
 from humanoid_lab.eval.gait import gait_metrics
 
-# A seed's outcome, decided in this order: the first that applies wins.
-OUTCOMES = ("nonfinite", "settle_fell", "fell", "completed", "timed_out")
 
 
 def outcome(*, nonfinite: bool, settle_fell: bool, fell: bool, reached: bool) -> str:
@@ -297,19 +296,11 @@ def _median_block(dicts: list[dict], nd: int) -> dict | None:
 def aggregate(seeds: list[dict]) -> dict:
     """Median and worst over a row's seeds, the failure counts, and the
     per-axis medians over the seeds that have sub-scores (None skipped)."""
-    scores = [s["score"] for s in seeds]
     scored = [s for s in seeds if s.get("subscores") is not None]
     sub_median = _median_block([s["subscores"] for s in scored], 3)
     live = {k: v for k, v in (sub_median or {}).items() if v is not None}
     return {
-        "score_median": round(float(np.median(scores)), 3),
-        "score_worst": round(float(np.min(scores)), 3),
-        "seeds": len(seeds),
-        "completed": sum(s["outcome"] == "completed" for s in seeds),
-        # Settle falls included.
-        "falls": sum(s["outcome"] in ("fell", "settle_fell") for s in seeds),
-        "timeouts": sum(s["outcome"] == "timed_out" for s in seeds),
-        "nonfinite": sum(s["outcome"] == "nonfinite" for s in seeds),
+        **score_summary(seeds),
         "subscore_median": sub_median,
         "raw_median": _median_block([s["raw"] for s in scored], 4),
         "gait_median": _median_block([s["gait"] for s in scored if s.get("gait")], 4),

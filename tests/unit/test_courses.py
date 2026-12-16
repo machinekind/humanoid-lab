@@ -52,6 +52,7 @@ from humanoid_lab.eval.courses.geometry import (
 )
 from humanoid_lab.eval.courses.model_ids import friction_geom_ids
 from humanoid_lab.eval.courses.report import console_table, render_markdown
+from humanoid_lab.eval.courses.results import OUTCOMES
 from humanoid_lab.eval.courses.scoring import (
     _ratio,
     aggregate,
@@ -1096,7 +1097,7 @@ def test_outcomes_are_decided_in_order():
     assert decide(fell=True, reached=True) == "fell"
     assert decide(reached=True) == "completed"
     assert decide() == "timed_out"
-    assert scoring.OUTCOMES == ("nonfinite", "settle_fell", "fell", "completed", "timed_out")
+    assert OUTCOMES == ("nonfinite", "settle_fell", "fell", "completed", "timed_out")
 
 
 def test_a_lanes_stop_flags_become_its_seed_entry():
@@ -1499,8 +1500,10 @@ def _identity_doc(run_dir, *, only, seeds, seed_base, extra_env_overrides, **_):
             "fingerprint": catalogue_fingerprint(ROBOTO),
             "params_source": "pinned",
         },
-        "courses": {n: {"score_median": 1.0, "score_worst": 0.5, "binding": "tracking",
-                        "seeds": seeds, "completed": seeds, "falls": 0} for n in rows},
+        "courses": {n: aggregate([
+            {"seed": i, "outcome": "completed", "score": 1.0}
+            for i in range(seed_base, seed_base + seeds)
+        ]) for n in rows},
     }
 
 
@@ -2060,3 +2063,19 @@ def test_write_result_names_a_nonfinite_field_and_keeps_the_previous_file(tmp_pa
 
 def test_the_report_reads_the_flat_class_output():
     assert eval_report._COURSES_JSON == spec.GROUND_CLASSES["flat"]
+
+
+@pytest.mark.parametrize("damage", [
+    lambda row: row.clear(),
+    lambda row: row["per_seed"].pop(),
+    lambda row: row["per_seed"][0].update(seed=1),
+    lambda row: row.update(score_median=99),
+], ids=["empty", "missing-seed", "duplicate-seed", "wrong-median"])
+def test_damaged_courses_are_rejected_and_remeasured(run_dir, measured, damage):
+    assert _main("--run", run_dir) == 0
+    _edit_doc(run_dir / "courses.json", lambda doc: damage(doc["courses"]["straight_10m"]))
+    assert _main("--run", run_dir, "--check") == 3
+    with pytest.raises(ValueError, match="straight_10m"):
+        eval_report.build_report(run_dir)
+    assert _main("--run", run_dir, "--skip-if-current") == 0
+    assert len(measured) == 2

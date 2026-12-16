@@ -34,6 +34,7 @@ import json
 from pathlib import Path
 
 from humanoid_lab.eval.courses import report as courses_report
+from humanoid_lab.eval.courses.results import validate_rows
 
 # Loose PASS/ATTENTION thresholds. `stand` additionally flags ANY fall
 # (falling at zero command is always a problem); the other scenarios only
@@ -370,6 +371,8 @@ def build_report(run_dir: Path) -> str:
         )
     battery = json.loads(battery_path.read_text()) if battery_path.exists() else None
     courses = json.loads(courses_path.read_text()) if courses_path.exists() else None
+    if courses is not None:
+        validate_rows(courses)
     parts = [render_markdown(battery) if battery is not None else _courses_only_header(courses, run_dir)]
     if courses is not None:
         battery_checkpoint = None if battery is None else battery.get("checkpoint")

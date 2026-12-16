@@ -50,6 +50,7 @@ import numpy as np
 from humanoid_lab import run_record
 from humanoid_lab.eval import battery
 from humanoid_lab.eval.courses import families, report, scoring, spec
+from humanoid_lab.eval.courses.results import validate_rows
 from humanoid_lab.eval.courses.spec import Course, CourseParams, PathCourse, SpinCourse
 from humanoid_lab.eval.render import DEFAULT_SIZE, frame_size
 from humanoid_lab.paths import REPO_ROOT
@@ -293,7 +294,9 @@ def is_current(out: Path, *, run_dir: Path, ground: str, seeds: int, seed_base: 
     except (Refused, FileNotFoundError) as exc:
         return False, str(exc)
 
-    cat = doc.get("catalogue") or {}
+    cat = doc.get("catalogue")
+    if not isinstance(cat, dict):
+        return False, "invalid catalogue"
     checks = (
         ("schema", doc.get("schema"), spec.SCHEMA_VERSION),
         ("ground class", doc.get("ground_class"), ground),
@@ -312,7 +315,11 @@ def is_current(out: Path, *, run_dir: Path, ground: str, seeds: int, seed_base: 
     for what, have, want in checks:
         if have != want:
             return False, f"its {what} is {have!r}; this request's is {want!r}"
-    have_rows, want_rows = set(doc.get("courses") or {}), set(rows or [])
+    try:
+        validate_rows(doc)
+    except ValueError as exc:
+        return False, str(exc)
+    have_rows, want_rows = set(doc["courses"]), set(rows or [])
     if have_rows != want_rows:
         return False, (
             f"its row set differs: missing {sorted(want_rows - have_rows)}, "

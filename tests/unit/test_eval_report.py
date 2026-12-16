@@ -407,10 +407,12 @@ COURSES = {
     "timestamp": "2026-07-15T00:00:00+02:00",
     "courses": {
         "straight_10m": {
-            "kind": "path", "score_median": 1.919, "score_worst": 1.53, "binding": "tracking",
+            "kind": "path", "score_median": 1.919, "score_worst": 1.919, "binding": "tracking",
             "seeds": 8, "completed": 8, "falls": 0,
             "raw_median": {"xte_rms_m": 0.0362, "speed_ratio": 1.041},
-            "perfect_unicycle": {"tracking": 1000.0}, "vs_baseline": None, "per_seed": [],
+            "perfect_unicycle": {"tracking": 1000.0}, "vs_baseline": None,
+            "nonfinite": 0, "timeouts": 0,
+            "per_seed": [{"seed": i, "outcome": "completed", "score": 1.919} for i in range(8)],
         },
     },
 }
@@ -429,7 +431,7 @@ def _run_with(tmp_path, *, battery=None, courses=None):
 def test_the_report_appends_the_courses_section_when_courses_json_exists(tmp_path):
     md = build_report(_run_with(tmp_path, battery=BATTERY, courses=COURSES))
     assert md.index("## Battery") < md.index("## Attention") < md.index("## Courses")
-    assert "| straight_10m | 1.919 | 1.530 | tracking |" in md
+    assert "| straight_10m | 1.919 | 1.919 | tracking |" in md
     assert "checkpoint mismatch" not in md
     assert build_report(_run_with(tmp_path / "b", battery=BATTERY)) == render_markdown(BATTERY)
 
