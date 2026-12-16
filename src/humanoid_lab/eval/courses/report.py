@@ -63,8 +63,15 @@ def render_markdown(courses_json: dict, battery_checkpoint: str | None = None) -
             f"fingerprint {str(cat.get('fingerprint', '?'))[:12]}, "
             f"params {cat.get('params_source', '?')}"
         ),
-        f"- robot: {doc.get('robot', '?')}, ground: {doc.get('ground_class', '?')}",
-        f"- checkpoint: {ckpt} (step {doc.get('checkpoint_step', '?')})",
+        (
+            f"- robot: {doc.get('robot', '?')}, preset: {doc.get('preset', '?')}, "
+            f"ground: {doc.get('ground_class', '?')}"
+        ),
+        (
+            f"- checkpoint: {ckpt} (step {doc.get('checkpoint_step', '?')}), "
+            f"checkpoint SHA-256: {str(doc.get('checkpoint_sha256', '?'))[:12]}, "
+            f"config SHA-256: {str(doc.get('config_sha256', '?'))[:12]}"
+        ),
         (
             f"- seeds: {doc.get('seeds', '?')} from seed {doc.get('seed_base', '?')}, "
             f"canonical: {_fmt(doc.get('canonical'))}"

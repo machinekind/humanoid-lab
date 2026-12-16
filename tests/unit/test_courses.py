@@ -1416,6 +1416,15 @@ def test_the_courses_section_renders_from_a_schema_1_dict():
     assert "1/4 | 3/4" in slippery and "2.00" in slippery  # falls, done, slip ratio
 
 
+def test_report_identifies_the_measured_policy_even_when_step_names_repeat():
+    doc = _doc()
+    doc.update(preset="deploy_pd", checkpoint_sha256="ab" * 32, config_sha256="cd" * 32)
+    md = render_markdown(doc)
+    assert "preset: deploy_pd" in md
+    assert "checkpoint SHA-256: abababababab" in md
+    assert "config SHA-256: cdcdcdcdcdcd" in md
+
+
 def test_console_rows_come_in_catalogue_order():
     doc = _doc()
     lines = console_table(doc).splitlines()[2:]
