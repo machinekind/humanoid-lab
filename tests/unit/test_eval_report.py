@@ -458,3 +458,12 @@ def test_eval_report_imports_no_jax():
     )
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
     assert out.stdout.strip() == "[]"
+
+
+@pytest.mark.parametrize("field", ["checkpoint_sha256", "config_sha256"])
+def test_report_rejects_different_measurements_at_the_same_step(tmp_path, field):
+    hashes = {"checkpoint_sha256": "a" * 64, "config_sha256": "b" * 64}
+    root = _run_with(tmp_path, battery={**BATTERY, **hashes},
+                     courses={**COURSES, **hashes, field: "c" * 64})
+    with pytest.raises(ValueError, match=field):
+        build_report(root)

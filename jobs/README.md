@@ -70,8 +70,9 @@ finds every file current and exits in seconds.
 
 `RUNS=all CHECK=true ./jobs/eval_runs.sh` is the audit. It runs no eval. It
 lists every run whose `courses.json` is missing or not current, and every
-`battery.json` that is not for its run's newest checkpoint. It also lists
-every run dir with checkpoints but no `run.json`. It exits 1 when it lists
+`battery.json` missing a scenario or measured with different checkpoint or
+configuration hashes, and every run dir with a complete
+checkpoint but no `run.json`. It exits 1 when it lists
 anything. `RUNS=all ./jobs/eval_runs.sh` measures every run that lacks
 current results.
 

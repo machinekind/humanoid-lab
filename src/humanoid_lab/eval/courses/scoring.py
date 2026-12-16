@@ -33,12 +33,8 @@ perfect_unicycle_entry runs the jitted follower (follower.perfect_unicycle).
 
 from __future__ import annotations
 
-import json
 import math
-import os
-import secrets
 from collections.abc import Mapping
-from pathlib import Path
 
 import numpy as np
 
@@ -59,7 +55,6 @@ from humanoid_lab.eval.courses.spec import (
     seconds_to_steps,
 )
 from humanoid_lab.eval.gait import gait_metrics
-
 
 
 def outcome(*, nonfinite: bool, settle_fell: bool, fell: bool, reached: bool) -> str:
@@ -362,27 +357,3 @@ def perfect_unicycle_entry(course: PathCourse, params: CourseParams, dt: float,
         "t_over_ideal": round(int(u["steps"]) * dt / course.ideal_sec, 3),
         "completed": bool(u["completed"]),
     }
-
-
-def write_json(path: Path, doc: dict) -> None:
-    """Write `doc` atomically. The text goes to a temp file in the same
-    directory, is synced to disk, and then replaces `path`, so a crash or a
-    power loss leaves the previous file or the new one, never a partial one.
-    The file mode follows the umask, as a plain open's does. A NaN or inf
-    fails the write (allow_nan=False) instead of producing invalid JSON."""
-    path = Path(path)
-    text = json.dumps(doc, indent=2, allow_nan=False)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
-    # O_EXCL: a name collision raises here, before the cleanup below could
-    # delete a file this call did not create.
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
-    try:
-        with os.fdopen(fd, "w") as f:
-            f.write(text + "\n")
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, path)
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise

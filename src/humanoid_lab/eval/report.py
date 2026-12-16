@@ -51,7 +51,9 @@ _HEIGHT_STD_ATTENTION = 0.05  # m; base-height std, flags bouncing/instability
 # battery.json keys that are not scenarios. `contacts` is the warp budget
 # block (see sim_budget.budget_report); it gets its own section below.
 # `env_overrides` is present only in a battery re-scored with `--set`.
-_META_KEYS = ("run", "checkpoint", "timestamp", "contacts", "env_overrides")
+_META_KEYS = (
+    "run", "checkpoint", "checkpoint_sha256", "config_sha256", "timestamp", "contacts", "env_overrides",
+)
 
 # The per-direction spin rows (eval/battery.py's battery_scenarios), listed
 # in the order the section renders them.
@@ -376,6 +378,12 @@ def build_report(run_dir: Path) -> str:
     parts = [render_markdown(battery) if battery is not None else _courses_only_header(courses, run_dir)]
     if courses is not None:
         battery_checkpoint = None if battery is None else battery.get("checkpoint")
+        if battery is not None and battery_checkpoint == courses.get("checkpoint"):
+            for field in ("checkpoint_sha256", "config_sha256"):
+                if not battery.get(field) or not courses.get(field):
+                    parts.append(f"**Unverified {field}**. Re-run both evaluations before comparing.\n")
+                elif battery[field] != courses[field]:
+                    raise ValueError(f"{field} differs between battery.json and courses.json")
         parts.append(courses_report.render_markdown(courses, battery_checkpoint=battery_checkpoint))
     return "\n".join(parts)
 

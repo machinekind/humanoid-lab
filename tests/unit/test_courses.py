@@ -29,7 +29,7 @@ import yaml
 from humanoid_lab import paths, run_record
 from humanoid_lab.envs import progress
 from humanoid_lab.envs.joystick import default_config
-from humanoid_lab.eval import battery
+from humanoid_lab.eval import battery, results
 from humanoid_lab.eval import report as eval_report
 from humanoid_lab.eval.courses import families, follower, runner, scoring, spec
 from humanoid_lab.eval.courses.families import (
@@ -60,7 +60,6 @@ from humanoid_lab.eval.courses.scoring import (
     perfect_unicycle_entry,
     spin_seed_result,
     summary,
-    write_json,
 )
 from humanoid_lab.eval.courses.spec import (
     PATH_AXES,
@@ -1277,23 +1276,23 @@ def test_summary_counts_lanes_by_outcome_across_rows():
 
 def test_the_json_writer_refuses_nan_and_keeps_the_previous_file(tmp_path):
     out = tmp_path / "courses.json"
-    write_json(out, {"score": 1.0})
+    results.write_json(out, {"score": 1.0})
     with pytest.raises(ValueError):
-        write_json(out, {"score": float("nan")})
+        results.write_json(out, {"score": float("nan")})
     assert json.loads(out.read_text()) == {"score": 1.0}
     assert [p.name for p in tmp_path.iterdir()] == ["courses.json"]
 
 
 def test_the_json_writer_removes_its_temp_file_when_the_swap_fails(tmp_path, monkeypatch):
     out = tmp_path / "courses.json"
-    write_json(out, {"score": 1.0})
+    results.write_json(out, {"score": 1.0})
 
     def fail(*args, **kwargs):
         raise OSError("replace failed")
 
-    monkeypatch.setattr(scoring.os, "replace", fail)
+    monkeypatch.setattr(results.os, "replace", fail)
     with pytest.raises(OSError, match="replace failed"):
-        write_json(out, {"score": 2.0})
+        results.write_json(out, {"score": 2.0})
     assert json.loads(out.read_text()) == {"score": 1.0}
     # iterdir lists dotfiles, so a leftover temp file would show here.
     assert [p.name for p in tmp_path.iterdir()] == ["courses.json"]
@@ -1306,10 +1305,10 @@ def test_the_json_writer_gives_the_mode_a_plain_write_gives(tmp_path):
     sibling.write_text("{}\n")
     mode = sibling.stat().st_mode & 0o777
     out = tmp_path / "courses.json"
-    write_json(out, {"score": 1.0})
+    results.write_json(out, {"score": 1.0})
     assert out.stat().st_mode & 0o777 == mode
     # A rewrite replaces the file and keeps the mode.
-    write_json(out, {"score": 2.0})
+    results.write_json(out, {"score": 2.0})
     assert out.stat().st_mode & 0o777 == mode
     assert json.loads(out.read_text()) == {"score": 2.0}
 
@@ -1489,8 +1488,8 @@ def _identity_doc(run_dir, *, only, seeds, seed_base, extra_env_overrides, **_):
         "run": "probe_run",
         "robot": "roboto_origin",
         "checkpoint": _STEP,
-        "checkpoint_sha256": runner.checkpoint_sha256(run_dir / "checkpoints" / _STEP),
-        "config_sha256": runner.config_sha256(run_record.load_run(run_dir)),
+        "checkpoint_sha256": results.checkpoint_sha256(run_dir / "checkpoints" / _STEP),
+        "config_sha256": results.config_sha256(run_record.load_run(run_dir)),
         "seeds": seeds,
         "seed_base": seed_base,
         "env_overrides": extra_env_overrides or None,
@@ -1962,16 +1961,16 @@ def test_an_x86_cpuinfo_records_its_model_name():
 
 def test_checkpoint_sha256_follows_the_files_not_the_directory(run_dir, tmp_path):
     ckpt = run_dir / "checkpoints" / _STEP
-    sha = runner.checkpoint_sha256(ckpt)
+    sha = results.checkpoint_sha256(ckpt)
     copy = tmp_path / "copy"
     copy.mkdir()
     for f in ckpt.rglob("*"):
         if f.is_file():
             (copy / f.relative_to(ckpt)).parent.mkdir(parents=True, exist_ok=True)
             (copy / f.relative_to(ckpt)).write_bytes(f.read_bytes())
-    assert runner.checkpoint_sha256(copy) == sha
+    assert results.checkpoint_sha256(copy) == sha
     (copy / "d" / "params").rename(copy / "d" / "params2")
-    assert runner.checkpoint_sha256(copy) != sha
+    assert results.checkpoint_sha256(copy) != sha
 
 
 def test_box_warnings_name_each_row_and_axis_outside_a_narrower_box():
@@ -2079,3 +2078,27 @@ def test_damaged_courses_are_rejected_and_remeasured(run_dir, measured, damage):
         eval_report.build_report(run_dir)
     assert _main("--run", run_dir, "--skip-if-current") == 0
     assert len(measured) == 2
+
+
+def test_battery_rejects_partial_results_and_replaced_weights(run_dir):
+    run = run_record.load_run(run_dir)
+    ckpt = run_dir / "checkpoints" / _STEP
+    out = run_dir / "battery.json"
+    out.write_text('{\n  "checkpoint": "' + _STEP + '",\n')
+    assert not battery.is_current(out, run, ckpt)
+    row = {"steps": 10, "completed": True, "fell": False}
+    scenarios = battery.battery_scenarios(0.02, dict.fromkeys(("vx", "vy", "wz"), (-1, 1)))
+    doc = {**dict.fromkeys(scenarios, row), "run": run["run_name"], "checkpoint": _STEP}
+    out.write_text(json.dumps(doc))
+    assert not battery.is_current(out, run, ckpt)
+    doc.update(checkpoint_sha256=results.checkpoint_sha256(ckpt),
+               config_sha256=results.config_sha256(run))
+    out.write_text(json.dumps(doc))
+    assert battery.is_current(out, run, ckpt)
+    _edit_doc(out, lambda d: d["stand"].update(fell=True))
+    assert not battery.is_current(out, run, ckpt)
+    _edit_doc(out, lambda d: d.pop("stand"))
+    assert not battery.is_current(out, run, ckpt)
+    out.write_text(json.dumps(doc))
+    (ckpt / "d" / "params").write_bytes(b"other weights")
+    assert not battery.is_current(out, run, ckpt)

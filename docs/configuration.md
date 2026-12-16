@@ -1444,8 +1444,10 @@ the noise from the run's resolved config, sets `params_source` to
 `measured` and adds a warning.
 
 `./run.sh report` appends a `## Courses` section to `eval_report.md` when
-`courses.json` exists. It flags a checkpoint that differs from
-`battery.json`'s. It carries no PASS or ATTENTION line, because nothing
+`courses.json` exists. It checks the seed results against the row summaries
+and flags different checkpoint steps. At the same step, conflicting checkpoint
+or configuration hashes stop the report. Older results without hashes get
+a warning. It carries no PASS or ATTENTION line, because nothing
 about a course score is calibrated yet.
 
 ### Seeds, determinism and the noise band
@@ -1593,8 +1595,9 @@ checkpoint is incomplete is SKIPPED, and the pass exits 1.
 
 **The audit and backfill.** `RUNS=all CHECK=true` runs no eval. It lists
 every run whose `courses.json` is missing or not current, every
-`battery.json` that is not for its run's newest checkpoint, and every run dir
-with checkpoints but no run.json. The audit does not read
+`battery.json` missing a scenario or measured with different checkpoint or
+configuration hashes, and every run dir with a complete checkpoint
+but no `run.json`. The audit does not read
 `eval_report.md`. Every pass re-renders it from `courses.json` and
 `battery.json`, so `RUNS=<run> ./jobs/eval_runs.sh` restores a missing or
 stale report. `RUNS=all ./jobs/eval_runs.sh` measures every run that lacks
@@ -1817,7 +1820,7 @@ venv under Git Bash, run.sh uses that one.
 | `test-all` | `python -m pytest tests/unit tests/integration -q`, then `JAX_PLATFORMS=cpu python -m pytest tests/parity -q` | All three suites. Parity runs as a second process, because `JAX_PLATFORMS` must be set before the first jax import. Arguments go to the first process only. Same compile cache as `test-slow`. Use before merging. |
 | `sizing-collect` | `JAX_PLATFORMS=cpu python -m humanoid_lab.sizing.collect` | `--run runs/<name> [--episodes N] [--steps N] [--seed N]`. Rolls the checkpoint out on CPU and writes `<run>/sizing_data.npz`. |
 | `sizing-report` | `sizing.collect` then `python -m humanoid_lab.sizing.report` | `--run runs/<name> [--episodes N] [--steps N] [--seed N] [--motors NAME] [--recollect]`. Skips the collect step if `<run>/sizing_data.npz` already exists, unless `--recollect` is passed. Writes `<run>/sizing_report.md` and `<run>/sizing_scatter.png`. |
-| `battery` | `JAX_PLATFORMS=cpu python -m humanoid_lab.eval.battery` | `--run runs/<name> [--out PATH] [--set BLOCK.KEY=VALUE ...] [--checkpoint STEP]`. Writes `<run>/battery.json` unless `--out` says otherwise. `--set` re-scores the checkpoint under a changed `task.env` value (e.g. `obs_noise.joint_vel=1.75`), merged one level deep over the measurement env; VALUE is read as YAML. It requires an `--out` other than `<run>/battery.json`, so a re-scored variant never overwrites the run's own table, and the variant records the overrides under `env_overrides`. `--checkpoint STEP` measures the checkpoint saved at that step instead of the latest, and `battery.json`'s `checkpoint` field names the one measured. |
+| `battery` | `JAX_PLATFORMS=cpu python -m humanoid_lab.eval.battery` | `--run runs/<name> [--out PATH] [--set BLOCK.KEY=VALUE ...] [--checkpoint STEP]`, or `--run runs/<name> [--check \| --skip-if-current]` for the default battery. Writes `<run>/battery.json` unless `--out` says otherwise. `--set` re-scores the checkpoint under a changed `task.env` value (e.g. `obs_noise.joint_vel=1.75`), merged one level deep over the measurement env; VALUE is read as YAML. It requires an `--out` other than `<run>/battery.json`, so a re-scored variant never overwrites the run's own table, and the variant records the overrides under `env_overrides`. `--checkpoint STEP` measures the checkpoint saved at that step instead of the latest, and `battery.json`'s `checkpoint` field names the one measured. |
 | `report` | `python -m humanoid_lab.eval.report`, then `sizing.report` if `<run>/sizing_data.npz` exists | `--run runs/<name> [--out PATH]`. Renders `<run>/eval_report.md` from `battery.json`, and appends the course section when `<run>/courses.json` exists. A run with `courses.json` and no `battery.json` gets the course section alone. |
 | `eval` | `JAX_PLATFORMS=cpu python -m humanoid_lab.eval.video` | `--run runs/<name> [--scenario NAME] [--steps N] [--out PATH] [--seed N] [--video-size WxH] [--overlay-torque] [--plot-torque] [--plot-joints] [--joint NAME] [--push] [--heading-gain G] [--compare] [--checkpoint STEP]`. Renders one battery scenario, or the video-only `long`, to MP4. `--compare` puts the open-loop and heading-closed rollouts side by side. `--checkpoint STEP` renders the checkpoint saved at that step instead of the latest. See [Eval videos](#eval-videos). |
 | `courses` | `JAX_PLATFORMS=cpu python -m humanoid_lab.eval.courses` | `--run runs/<name> [--ground flat] [--out PATH] [--seeds N] [--seed-base N] [--only NAME ...] [--set BLOCK.KEY=VALUE ...] [--workers N] [--skip-if-current \| --check] [--video] [--video-size WxH] [--overlay-torque] [--paths]`, or `--list [--robot NAME]`. Runs the path-following course benchmark on the run's newest checkpoint and writes `<run>/courses.json` unless `--out` says otherwise. See [Course benchmark](#course-benchmark-coursesjson). |

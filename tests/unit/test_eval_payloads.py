@@ -121,11 +121,12 @@ if module == f"humanoid_lab.eval.{os.environ.get('STUB_HANG')}":
     os.replace(stub / "hang.tmp", stub / "hang.pid")
     time.sleep(60)
 run = Path(flag("--run") or ".").name
+if "--check" in rest:
+    what = module.split(".")[-1]
+    rc = scripted(f"check-{what}", run)
+    print("current: stub" if rc == 0 else f"not current: runs/{run}/{what}.json: stub reason")
+    sys.exit(rc)
 if module == "humanoid_lab.eval.courses":
-    if "--check" in rest:
-        rc = scripted("check", run)
-        print("current: stub" if rc == 0 else f"not current: runs/{run}/courses.json: stub reason")
-        sys.exit(rc)
     rc = scripted("courses", run)
     if rc == 0:
         out = Path(flag("--out") or f"runs/{run}/courses.json")
@@ -409,7 +410,8 @@ def test_every_header_example_runs(jobs, path):
                 _courses_args(call)
                 assert call["jax_platforms"] == "cpu"
             elif module in EVAL_MODULES:
-                assert call["args"][2:3] == ["--run"] and len(call["args"]) == 4
+                assert call["args"][2:3] == ["--run"]
+                assert call["args"][4:] in ([], ["--check"], ["--skip-if-current"])
                 assert call["jax_platforms"] == "cpu"
             else:
                 assert call["args"][:1] == ["-"], call
@@ -870,26 +872,13 @@ def test_redo_false_skips_current_courses_through_the_cli(jobs):
     assert not _courses_args(res.calls[0]).skip_if_current
 
 
-@pytest.mark.parametrize(
-    "battery, older, redo, runs",
-    [
-        (STEP, False, "false", False),
-        (STEP, False, "true", True),
-        (OLDER, False, "false", True),
-        (STEP, True, "false", True),
-        (None, False, "false", True),
-    ],
-    ids=["current", "redo", "older-step", "older-file", "missing"],
-)
-def test_the_battery_is_skipped_only_when_it_is_for_the_newest_checkpoint(jobs, battery, older, redo, runs):
-    """Current: battery.json names the newest step dir and is not older than
-    its ppo_network_config.json, which catches a reused run dir."""
-    run_dir = _make_run(jobs.root, "a", steps=(OLDER, STEP), battery=battery)
-    if older:
-        _age(run_dir / "battery.json")
+@pytest.mark.parametrize("redo", ["true", "false"])
+def test_battery_reuse_is_decided_by_the_battery_cli(jobs, redo):
+    _make_run(jobs.root, "a")
     res = jobs.run("eval_runs.sh", RUNS="a", EVALS="battery", REDO=redo)
     assert res.code == 0, res.out
-    assert (_evals(res.calls) == [("battery", "a")]) is runs
+    assert _evals(res.calls) == [("battery", "a")]
+    assert ("--skip-if-current" in res.calls[0]["args"]) == (redo == "false")
 
 
 def test_one_runs_failure_does_not_stop_the_next(jobs):
@@ -910,8 +899,8 @@ def test_check_runs_no_eval_and_exits_0_when_everything_is_current(jobs):
         _make_run(jobs.root, name, battery=STEP)
     res = jobs.run("eval_runs.sh", RUNS="all", CHECK="true")
     assert res.code == 0, res.out
-    assert [c["args"][-1] for c in res.calls] == ["--check", "--check"]
-    assert [str(_courses_args(c).run) for c in res.calls] == ["runs/a", "runs/b"]
+    assert all(c["args"][-1] == "--check" for c in res.calls)
+    assert _evals(res.calls) == [(what, run) for run in "ab" for what in ("courses", "battery")]
     assert all(c["jax_platforms"] == "cpu" for c in res.calls)
     assert "CURRENT: runs/a" in res.out and "CURRENT: runs/b" in res.out
 
@@ -923,11 +912,11 @@ def test_check_lists_every_gap_and_exits_1(jobs):
     _make_run(jobs.root, "d", battery=STEP)
     _make_run(jobs.root, "orphan", run_json=False)
     _make_run(jobs.root, "partial", run_json=False, complete=False)
-    res = jobs.run("eval_runs.sh", RUNS="all", CHECK="true", STUB_FAIL="check:b=3 check:d=2")
+    res = jobs.run("eval_runs.sh", RUNS="all", CHECK="true", STUB_FAIL="check-courses:b=3 check-battery:c=3 check-courses:d=2")
     assert res.code == 1
-    assert _evals(res.calls) == [("courses", "a"), ("courses", "b"), ("courses", "c"), ("courses", "d")]
+    assert _evals(res.calls) == [(what, run) for run in "abcd" for what in ("courses", "battery")]
     assert "STALE: runs/b: not current: runs/b/courses.json: stub reason" in res.out
-    assert f"STALE: runs/c: runs/c/battery.json is for checkpoint '{OLDER}', not {STEP}" in res.out
+    assert "STALE: runs/c: not current: runs/c/battery.json: stub reason" in res.out
     # The CLI's 2 is a refusal, not a verdict: the line names the code, not
     # the CLI's last line.
     assert "STALE: runs/d: courses --check failed rc=2" in res.out
@@ -943,7 +932,7 @@ def test_an_unmeasurable_dir_alone_makes_check_exit_1(jobs):
     _make_run(jobs.root, "partial", run_json=False, complete=False)
     res = jobs.run("eval_runs.sh", RUNS="all", CHECK="true")
     assert res.code == 1, res.out
-    assert [str(_courses_args(c).run) for c in res.calls] == ["runs/a"]
+    assert _evals(res.calls) == [("courses", "a"), ("battery", "a")]
     assert "current [a], stale [], skipped [], unmeasurable [orphan]" in res.out
 
 

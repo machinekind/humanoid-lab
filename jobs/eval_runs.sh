@@ -37,15 +37,15 @@
 #              (default false)
 #   CHECK      true runs no eval. It lists every run whose courses.json is
 #              missing or not current or whose battery.json is not for its
-#              newest checkpoint, and exits 1 when it lists any. With
+#              newest checkpoint and config, and exits 1 on gaps. With
 #              RUNS=all it also lists every runs/*/ with a complete
 #              checkpoint but no run.json (default false)
 #   MUJOCO_GL  (default disabled) nothing here renders
 #
 # Current. The courses CLI decides whether a courses.json is current
 # (--skip-if-current, --check): the same catalogue, checkpoint files, seeds
-# and rows. battery.json is current when its "checkpoint" names the newest
-# step dir and it is not older than that dir's ppo_network_config.json. The
+# and rows, and the same run configuration. The battery CLI checks all
+# scenarios and the same checkpoint and configuration hashes. The
 # report loads no model and is rendered on every pass. CHECK audits the
 # courses and battery words of EVALS, and with TAG set the tagged file.
 #
@@ -78,14 +78,14 @@ if [ ! -f pyproject.toml ] || [ ! -d configs ]; then
 fi
 
 : "${RUNS:?set RUNS to run dir names under runs/, or all}"
-EVALS="${EVALS:-courses battery report}"
-TAG="${TAG:-}"
-SEEDS="${SEEDS:-8}"
-SEED_BASE="${SEED_BASE:-0}"
-WORKERS="${WORKERS:-}"
-REDO="${REDO:-false}"
-CHECK="${CHECK:-false}"
-MUJOCO_GL="${MUJOCO_GL:-disabled}"
+: "${EVALS:=courses battery report}"
+: "${TAG:=}"
+: "${SEEDS:=8}"
+: "${SEED_BASE:=0}"
+: "${WORKERS:=}"
+: "${REDO:=false}"
+: "${CHECK:=false}"
+: "${MUJOCO_GL:=disabled}"
 export MUJOCO_GL
 
 bad() {
@@ -179,30 +179,17 @@ has_complete_step() {
     return 1
 }
 
-# Prints why runs/$1/battery.json is not for the step dir $2, and nothing
-# when it is. battery.json is written with indent=2, so its top-level
-# "checkpoint" key sits on its own line after two spaces. The mtime test
-# catches a reused run dir whose new training wrote the same step names.
-battery_stale() {
-    local b="runs/$1/battery.json" have
-    if [ ! -f "$b" ]; then
-        echo "$b does not exist"
-        return 0
-    fi
-    have="$(sed -n 's/^  "checkpoint": "\([^"]*\)".*$/\1/p' "$b" | head -n 1)"
-    if [ "$have" != "${2##*/}" ]; then
-        echo "$b is for checkpoint '${have}', not ${2##*/}"
-    elif [ "$b" -ot "$2/ppo_network_config.json" ]; then
-        echo "$b is older than $2/ppo_network_config.json"
-    fi
-}
-
-# The courses CLI's arguments for run $1, before any mode flag.
-courses_args() {
-    args=(-m humanoid_lab.eval.courses --run "runs/$1" --ground flat
-          --seeds "$SEEDS" --seed-base "$SEED_BASE")
-    if [ -n "$TAG" ]; then
-        args+=(--out "runs/$1/eval/$TAG/courses.json")
+# The same request goes to the audit and the measurement.
+eval_args() {
+    args=(-m "humanoid_lab.eval.$1" --run "runs/$2")
+    if [ "$1" = courses ]; then
+        args+=(--ground flat --seeds "$SEEDS" --seed-base "$SEED_BASE")
+        if [ -n "$TAG" ]; then
+            args+=(--out "runs/$2/eval/$TAG/courses.json")
+        fi
+        if [ -n "$WORKERS" ]; then
+            args+=(--workers "$WORKERS")
+        fi
     fi
 }
 
@@ -239,30 +226,21 @@ run_eval() {
     fi
 }
 
-# check_run <run> <newest step dir>: prints a STALE line for each audited
-# output of run <run> that is not current. Returns 1 when it printed any.
+# Report every missing or stale measurement, even when both need work.
 check_run() {
-    local m="$1" ckpt="$2" w why rc listed=0
+    local m="$1" w why rc listed=0
     for w in "${eval_words[@]}"; do
-        case "$w" in
-            courses)
-                courses_args "$m"
-                rc=0
-                why="$(JAX_PLATFORMS=cpu python3 "${args[@]}" --check)" || rc=$?
-                if [ "$rc" -eq 3 ]; then
-                    echo "STALE: runs/$m: ${why##*$'\n'}"
-                    listed=1
-                elif [ "$rc" -ne 0 ]; then
-                    echo "STALE: runs/$m: courses --check failed rc=$rc"
-                    listed=1
-                fi ;;
-            battery)
-                why="$(battery_stale "$m" "$ckpt")"
-                if [ -n "$why" ]; then
-                    echo "STALE: runs/$m: $why"
-                    listed=1
-                fi ;;
-        esac
+        [ "$w" != report ] || continue
+        eval_args "$w" "$m"
+        rc=0
+        why="$(JAX_PLATFORMS=cpu python3 "${args[@]}" --check)" || rc=$?
+        if [ "$rc" -eq 3 ]; then
+            echo "STALE: runs/$m: ${why##*$'\n'}"
+            listed=1
+        elif [ "$rc" -ne 0 ]; then
+            echo "STALE: runs/$m: $w --check failed rc=$rc"
+            listed=1
+        fi
     done
     [ "$listed" -eq 0 ]
 }
@@ -287,7 +265,7 @@ for m in ${members[@]:+"${members[@]}"}; do
     fi
 
     if [ "$CHECK" = true ]; then
-        if check_run "$m" "$ckpt"; then
+        if check_run "$m"; then
             current+=("$m")
             echo "CURRENT: runs/$m"
         else
@@ -298,26 +276,11 @@ for m in ${members[@]:+"${members[@]}"}; do
 
     n_failed="${#failed[@]}"
     for w in "${eval_words[@]}"; do
-        case "$w" in
-            courses)
-                courses_args "$m"
-                if [ -n "$WORKERS" ]; then
-                    args+=(--workers "$WORKERS")
-                fi
-                if [ "$REDO" = false ]; then
-                    args+=(--skip-if-current)
-                fi
-                run_eval courses "$m" "${args[@]}" ;;
-            battery)
-                why="$(battery_stale "$m" "$ckpt")"
-                if [ "$REDO" = false ] && [ -z "$why" ]; then
-                    echo "== battery runs/$m: battery.json is current for ${ckpt##*/}; skipped =="
-                else
-                    run_eval battery "$m" -m humanoid_lab.eval.battery --run "runs/$m"
-                fi ;;
-            report)
-                run_eval report "$m" -m humanoid_lab.eval.report --run "runs/$m" ;;
-        esac
+        eval_args "$w" "$m"
+        if [ "$w" != report ] && [ "$REDO" = false ]; then
+            args+=(--skip-if-current)
+        fi
+        run_eval "$w" "$m" "${args[@]}"
     done
     if [ "${#failed[@]}" -eq "$n_failed" ]; then
         measured+=("$m")

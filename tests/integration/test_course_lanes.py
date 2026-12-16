@@ -37,6 +37,7 @@ from humanoid_lab import paths
 from humanoid_lab.eval import battery
 from humanoid_lab.eval.courses import families, follower, lane, runner, scoring, spec
 from humanoid_lab.eval.render import DEFAULT_SIZE
+from humanoid_lab.eval.results import write_json
 from humanoid_lab.registry import make_env
 
 pytestmark = pytest.mark.skipif(
@@ -489,7 +490,7 @@ def test_nonfinite_lane_stops_and_counts_finite_steps_only(
     res = scoring.seed_result(out.rec, seed, env.dt, course, params)
     assert (res["score"], res["subscores"]) == (0.0, None)
     # The JSON writer refuses NaN, so the seed's entry must hold none.
-    scoring.write_json(tmp_path / "courses.json", {"per_seed": [res]})
+    write_json(tmp_path / "courses.json", {"per_seed": [res]})
 
 
 def test_a_path_lane_already_at_its_end_completes_before_any_step(

@@ -33,7 +33,6 @@ backend.
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import math
 import os
@@ -53,6 +52,7 @@ from humanoid_lab.eval.courses import families, report, scoring, spec
 from humanoid_lab.eval.courses.results import validate_rows
 from humanoid_lab.eval.courses.spec import Course, CourseParams, PathCourse, SpinCourse
 from humanoid_lab.eval.render import DEFAULT_SIZE, frame_size
+from humanoid_lab.eval.results import checkpoint_sha256, config_sha256, write_json
 from humanoid_lab.paths import REPO_ROOT
 
 EXIT_REFUSED = 2
@@ -120,47 +120,6 @@ def newest_checkpoint(run_dir: Path, run: dict) -> Path:
     training finished, stopped early or was killed and its run.json written
     afterwards."""
     return _require_complete(battery._find_checkpoint(run, Path(run_dir)))
-
-
-def _file_sha256(path: Path) -> str:
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for block in iter(lambda: f.read(1 << 20), b""):
-            h.update(block)
-    return h.hexdigest()
-
-
-def checkpoint_sha256(ckpt_dir: Path) -> str:
-    """sha256 over every file of a checkpoint dir: one line per file, its
-    path relative to the dir and its own sha256, sorted by path."""
-    ckpt_dir = Path(ckpt_dir)
-    files = sorted(
-        (p.relative_to(ckpt_dir).as_posix(), p) for p in ckpt_dir.rglob("*") if p.is_file()
-    )
-    h = hashlib.sha256()
-    for rel, p in files:
-        h.update(f"{rel}\0{_file_sha256(p)}\n".encode())
-    return h.hexdigest()
-
-
-def config_sha256(run: dict) -> str:
-    """The run inputs used to rebuild the measurement env and policy.
-
-    Use the migrated record. Moving a run or writing its final training
-    metrics does not change how a saved checkpoint is measured.
-    """
-    hydra = run["hydra_config"]
-    ppo = run["ppo_config"]
-    inputs = {
-        "task": run["task"],
-        "robot": hydra["robot"],
-        "actuators": hydra["actuators"],
-        "env": (hydra.get("task") or {}).get("env") or {},
-        "network_factory": ppo.get("network_factory"),
-        "normalize_observations": ppo.get("normalize_observations", True),
-    }
-    text = json.dumps(inputs, sort_keys=True, separators=(",", ":"))
-    return hashlib.sha256(text.encode()).hexdigest()
 
 
 def default_workers() -> int:
@@ -812,14 +771,14 @@ def nonfinite_fields(obj, where: str = "") -> list[str]:
 
 
 def write_result(out: Path, doc: dict) -> None:
-    """Write `doc` atomically (scoring.write_json). A non-finite value is an
+    """Write `doc` atomically (write_json). A non-finite value is an
     error that names where it sits; nothing is written and a previous file
     stays."""
     bad = nonfinite_fields(doc)
     if bad:
         more = f" and {len(bad) - 8} more" if len(bad) > 8 else ""
         raise ValueError(f"non-finite values, {out} not written: {', '.join(bad[:8])}{more}")
-    scoring.write_json(out, doc)
+    write_json(out, doc)
 
 
 def list_catalogue(robot: str) -> str:
