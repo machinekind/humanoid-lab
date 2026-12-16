@@ -42,3 +42,20 @@ A payload promises:
   fine, and `train.sh` does it.
 - It exits nonzero on failure, and its header states its partial-failure
   policy.
+
+## Measuring every model
+
+For a Brax or Torch run, activate the project venv at the repository root
+and run `RUNS=walk_a ./jobs/eval_runs.sh`. This writes `courses.json`,
+`battery.json` and `eval_report.md` on CPU. To measure several runs, set
+`RUNS="walk_a walk_b"`.
+
+After a training chain, name the phases that produced a run record, e.g.
+`RUNS="walk_a walk" ./jobs/eval_runs.sh`. Evaluation requires `run.json`
+and a complete newest checkpoint. Wait for the last save before comparing
+runs. Brax writes the record at the end. Torch also writes it at the start.
+
+`RUNS=all CHECK=true ./jobs/eval_runs.sh` audits the measurements without
+loading models. It exits 1 on missing or stale results or on a checkpoint
+without a run record. `RUNS=all ./jobs/eval_runs.sh` refreshes stale results
+and rebuilds reports. Use `REDO=true` to repeat every measurement.

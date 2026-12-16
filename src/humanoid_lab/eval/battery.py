@@ -58,6 +58,7 @@ from ml_collections import config_dict
 
 from humanoid_lab import sim_budget
 from humanoid_lab.eval.gait import foot_sides, gait_metrics, gait_shape
+from humanoid_lab.eval.results import checkpoint_sha256, config_sha256, write_json
 
 # -- the rollout record schema ---------------------------------------------
 
@@ -774,6 +775,8 @@ def run_battery(
     results = {
         "run": run["run_name"],
         "checkpoint": ckpt.name,
+        "checkpoint_sha256": checkpoint_sha256(ckpt),
+        "config_sha256": config_sha256(run),
     }
     if extra_env_overrides:
         results["env_overrides"] = extra_env_overrides
@@ -832,6 +835,29 @@ def parse_env_set(items: list[str]) -> dict:
     return result
 
 
+def is_current(out: Path, run: dict, ckpt: Path) -> bool:
+    """Check a full battery without building the environment or loading the policy."""
+    try:
+        doc = json.loads(out.read_text())
+    except (OSError, ValueError):
+        return False
+    if not isinstance(doc, dict) or doc.get("env_overrides"):
+        return False
+    if doc.get("checkpoint") != ckpt.name or doc.get("config_sha256") != config_sha256(run):
+        return False
+    # Only the scenario names matter here. They are independent of dt and speed.
+    scenarios = battery_scenarios(0.02, dict.fromkeys(("vx", "vy", "wz"), (-1, 1)))
+    for name in scenarios:
+        row = doc.get(name)
+        if not isinstance(row, dict) or type(row.get("steps")) is not int or row["steps"] < 1:
+            return False
+        if type(row.get("fell")) is not bool or type(row.get("completed")) is not bool:
+            return False
+        if row["fell"] and row["completed"]:
+            return False
+    return doc.get("checkpoint_sha256") == checkpoint_sha256(ckpt)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--run", required=True, type=Path)
@@ -853,7 +879,25 @@ def main():
         help="measure the checkpoint saved at this step instead of the latest; "
         "battery.json's checkpoint field names the one measured",
     )
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--check", action="store_true", help="exit 3 if the default battery is stale")
+    mode.add_argument("--skip-if-current", action="store_true", help="reuse a current default battery")
     args = ap.parse_args()
+    if args.check or args.skip_if_current:
+        from humanoid_lab import run_record
+
+        if args.set_ or args.out is not None or args.checkpoint is not None:
+            ap.error("--check and --skip-if-current apply only to the default battery")
+        run = run_record.load_run(args.run)
+        ckpt = _find_checkpoint(run, args.run)
+        out = args.run / "battery.json"
+        if (ckpt / "ppo_network_config.json").is_file() and is_current(out, run, ckpt):
+            print(f"current: {out} for checkpoint {ckpt.name}")
+            return
+        if args.check:
+            print(f"not current: {out} for checkpoint {ckpt.name}")
+            raise SystemExit(3)
+
 
     extra = None
     if args.set_:
@@ -876,9 +920,8 @@ def main():
 
     results = run_battery(args.run, extra_env_overrides=extra, step=args.checkpoint)
     out = args.out or (args.run / "battery.json")
-    out.parent.mkdir(parents=True, exist_ok=True)
     stamped = dict(results, timestamp=datetime.now().isoformat(timespec="seconds"))
-    out.write_text(json.dumps(stamped, indent=2))
+    write_json(out, stamped)
     print(json.dumps(stamped, indent=2))
     print(f"wrote {out}")
 

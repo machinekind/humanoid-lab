@@ -23,6 +23,7 @@ Configuration is Hydra. `./run.sh <verb> [overrides]` wraps the project venv.
 | `train` | training run |
 | `smoke` | short CPU training run, wandb off |
 | `battery` / `report` / `eval` | evaluation battery, report, video |
+| `courses` | [path-following benchmark](docs/configuration.md#course-benchmark-coursesjson) for Brax and Torch checkpoints |
 | `sizing-collect` / `sizing-report` | actuator sizing rollout and report |
 | `export` | deploy artifacts from a checkpoint |
 | `test` / `test-all` | unit tests, or unit and integration tests |

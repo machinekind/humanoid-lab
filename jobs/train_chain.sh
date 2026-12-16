@@ -23,7 +23,7 @@
 #   PHASE_B_EXPERIMENT  hydra experiment preset for phase B (REQUIRED)
 #   PHASE_A_STEPS       phase A ppo.num_timesteps   (default 5.0e8)
 #   PHASE_B_STEPS       phase B ppo.num_timesteps   (default 5.5e8)
-#   ACTUATORS           actuator preset             (default sizing_ideal)
+#   ACTUATORS           actuator preset             (experiment or sizing_ideal)
 #   SEED                training seed, both phases  (default 0)
 #   NUM_ENVS            parallel envs, both phases  (default 32768)
 #   BATCH               ppo batch size, both phases (default 1024)
@@ -31,7 +31,7 @@
 #   EXTRA_ARGS          extra hydra overrides for both phases, space
 #                       separated, applied after the budget and restore keys
 #                       so they win
-#   TASK                task config, both phases    (default joystick)
+#   TASK                task config, both phases    (experiment or joystick)
 #
 # A chain:
 #   ROBOT=roboto_origin ACTUATORS=deploy_pd SEED=0 NUM_ENVS=4096 BATCH=128 \
@@ -57,17 +57,15 @@
 # started, with early_stopped false, or with stopped_at_steps at or past
 # num_timesteps. Whatever phase A's exit code, the chain decides on that
 # file:
-#   - No fresh run.json (SIGKILL, OOM, a crash before training returned):
+#   - No fresh run.json (a signal, OOM, a crash before training returned):
 #     phase B does not run; the chain exits with phase A's code, or 1 if
-#     that code was 0.
+#     that code was 0. train.py installs no signal handler, so a
+#     SIGTERM aimed at the trainer alone ends it without a run.json, and
+#     phase B never starts.
 #   - A fresh run.json cut short of its budget: phase B does not run; the
-#     chain exits with phase A's code, or 143 if that code was 0. train.py
-#     turns a SIGTERM to the trainer into an early stop: it writes run.json
-#     from the last eval and exits 0. With early_stop.enable off (the
-#     default) that is the only way run.json reads early_stopped, so a
-#     deadline or grace signal aimed at the trainer alone never starts
-#     phase B. With early_stop.enable on, a plateau stop reads the same and
-#     also ends the chain here.
+#     chain exits with phase A's code, or 143 if that code was 0.
+#     train.py writes such a run.json only after a plateau stop, which
+#     needs early_stop.enable on (off by default).
 #   - A full-budget run.json and a nonzero exit (a crash at interpreter
 #     exit, wandb or GPU teardown): phase B runs.
 #   - A full-budget run.json but no complete checkpoint: the chain exits 1.
@@ -88,14 +86,14 @@ fi
 : "${PHASE_B_EXPERIMENT:?set PHASE_B_EXPERIMENT to a configs/experiment/ name}"
 : "${PHASE_A_STEPS:=5.0e8}"
 : "${PHASE_B_STEPS:=5.5e8}"
-: "${ACTUATORS:=sizing_ideal}"
+: "${ACTUATORS:=}"
 : "${SEED:=0}"
 : "${NUM_ENVS:=32768}"
 : "${BATCH:=1024}"
 : "${WANDB:=true}"
 : "${EXTRA_ARGS:=}"
 
-: "${TASK:=joystick}"
+: "${TASK:=}"
 
 RUN_A="${RUN_NAME}_a"
 CKPT_DIR_A="runs/$RUN_A/checkpoints"
@@ -160,7 +158,7 @@ resolve_phase() {
     [ "$WANDB" = "true" ] && wandb_flag=wandb.enable=true
     # shellcheck disable=SC2206
     local overrides=(
-        robot="$ROBOT" task="$TASK" actuators="$ACTUATORS"
+        robot="$ROBOT" ${TASK:+task="$TASK"} ${ACTUATORS:+actuators="$ACTUATORS"}
         seed="$SEED"
         "++ppo.num_envs=$NUM_ENVS"
         "++ppo.batch_size=$BATCH"
@@ -202,7 +200,7 @@ if ! budget="$(run_json_budget "$RUN_JSON_A")"; then
 fi
 read -r early_stopped stopped_at budget_steps <<<"$budget"
 if [ "$early_stopped" = 1 ] && [ "$stopped_at" -lt "$budget_steps" ]; then
-    fail_a 143 "after an early stop at $stopped_at of $budget_steps steps (a SIGTERM to the trainer, or a plateau stop with early_stop.enable on)"
+    fail_a 143 "after an early stop at $stopped_at of $budget_steps steps (a plateau stop with early_stop.enable on)"
 fi
 if [ "$rc_a" -ne 0 ]; then
     echo "WARNING: phase A ($RUN_A) exited rc=$rc_a after writing a full-budget $RUN_JSON_A; training finished, continuing to phase B" >&2

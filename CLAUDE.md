@@ -20,6 +20,7 @@ network and experiment groups.
 | `test-parity` | `tests/parity`, Torch against JAX, skipped without torch |
 | `train-warp` / `bench-warp` | Torch+MJWarp training run / its JSON benchmark |
 | `battery` / `report` / `eval` | eval battery, report, video |
+| `courses` | path-following benchmark -> `courses.json` |
 | `sizing-collect` / `sizing-report` | actuator sizing rollout and report |
 | `export` | deploy artifacts (`policy.npz`, `policy_meta.json`) from a checkpoint |
 
@@ -33,6 +34,10 @@ lists every flag each verb takes.
 Remote training execution lives in a private ops repo; see CLAUDE.local.md
 (gitignored) for where it is. `jobs/` holds the payloads that repo calls, and
 `jobs/README.md` states the contract between the two.
+
+With the venv active, `RUNS=<run> ./jobs/eval_runs.sh` measures a Brax or
+Torch run on CPU.
+`RUNS=all CHECK=true ./jobs/eval_runs.sh` lists missing or stale results.
 
 Remote job submission is a human-authorized action. Agents never submit on
 their own.

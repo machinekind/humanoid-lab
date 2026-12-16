@@ -231,6 +231,19 @@ def test_battery_loads_the_torch_checkpoint(scratch):
     assert built == recorded
 
 
+def test_courses_measure_the_latest_torch_checkpoint_on_cpu(scratch, tmp_path):
+    from humanoid_lab.eval.courses import runner
+
+    out = tmp_path / "courses.json"
+    request = ["--run", str(scratch), "--only", "straight_10m", "--seeds", "1", "--out", str(out)]
+    assert runner.main(request) == 0
+    doc = json.loads(out.read_text())
+    assert doc["checkpoint_step"] == 2 * STEPS_PER_ITER
+    assert doc["engine"]["backend"] == "jax"
+    assert doc["nonfinite_lanes"] == 0
+    assert runner.main([*request, "--check"]) == 0
+
+
 def test_a_warm_start_records_its_source(runs, scratch):
     last = scratch / "checkpoints" / f"{_steps(scratch)[-1]:012d}"
     _train(f"restore={last}", "++ppo.learning_rate=1e-4", "run_name=warm")

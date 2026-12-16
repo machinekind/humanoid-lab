@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import json
 import sys
-from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -118,7 +117,10 @@ def stub_loader(monkeypatch):
             dt=0.02,
             _config=SimpleNamespace(command={"vx": (-1, 1), "vy": (-1, 1), "wz": (-1, 1)}),
         )
-        return {"run_name": "stub"}, env, Path("100"), None
+        return {
+            "run_name": "stub", "task": "joystick", "ppo_config": {},
+            "hydra_config": {"robot": {"dir": "robots/stub"}, "actuators": {"name": "stub"}},
+        }, env, run_dir / "100", None
 
     monkeypatch.setattr(battery, "load_checkpoint_policy", fake_loader)
     monkeypatch.setattr(battery, "battery_scenarios", lambda dt, command: {})
@@ -130,7 +132,7 @@ def test_run_battery_without_extra_keeps_the_default_schema(tmp_path, stub_loade
     results = battery.run_battery(tmp_path)
 
     assert stub_loader["extra_env_overrides"] is None
-    assert list(results) == ["run", "checkpoint", "contacts"]
+    assert list(results) == ["run", "checkpoint", "checkpoint_sha256", "config_sha256", "contacts"]
 
 
 def test_run_battery_forwards_and_records_the_extra(tmp_path, stub_loader):
@@ -148,7 +150,7 @@ def test_run_battery_forwards_the_step(tmp_path, stub_loader):
     results = battery.run_battery(tmp_path, step=200)
 
     assert stub_loader["step"] == 200
-    assert list(results) == ["run", "checkpoint", "contacts"]
+    assert list(results) == ["run", "checkpoint", "checkpoint_sha256", "config_sha256", "contacts"]
 
 
 # -- the CLI -----------------------------------------------------------------
@@ -213,7 +215,7 @@ def test_without_set_the_written_json_has_no_env_overrides(tmp_path, monkeypatch
 
     written = json.loads((tmp_path / "battery.json").read_text())
     assert "env_overrides" not in written
-    assert list(written) == ["run", "checkpoint", "contacts", "timestamp"]
+    assert list(written) == ["run", "checkpoint", "checkpoint_sha256", "config_sha256", "contacts", "timestamp"]
     assert stub_loader["extra_env_overrides"] is None
 
 
