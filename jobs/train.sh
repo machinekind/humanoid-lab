@@ -8,10 +8,10 @@
 # Brax PPO shards envs across every visible device and psums the gradients,
 # so one process uses the whole machine.
 #
-# Parameters, all optional:
-#   ROBOT       robot config             (REQUIRED, e.g. roboto_origin)
-#   TASK        task config              (default joystick)
-#   ACTUATORS   actuator preset          (default sizing_ideal)
+# Parameters:
+#   ROBOT       robot config             (required unless EXPERIMENT is set)
+#   TASK        task config              (experiment or joystick)
+#   ACTUATORS   actuator preset          (experiment or sizing_ideal)
 #   EXPERIMENT  hydra experiment preset  (default unset, no experiment override)
 #   RUN_NAME    run dir under runs/      (default train.py's <task>_<timestamp>)
 #               The resolved run_name, from any source, must be one dir
@@ -96,10 +96,14 @@ if [ ! -f pyproject.toml ] || [ ! -d configs ]; then
     exit 1
 fi
 
-: "${ROBOT:?set ROBOT to a configs/robot/ name, e.g. roboto_origin}"
-: "${TASK:=joystick}"
-: "${ACTUATORS:=sizing_ideal}"
+: "${ROBOT:=}"
+: "${TASK:=}"
+: "${ACTUATORS:=}"
 : "${EXPERIMENT:=}"
+if [ -z "$ROBOT" ] && [ -z "$EXPERIMENT" ]; then
+    echo "ERROR: set ROBOT or EXPERIMENT" >&2
+    exit 1
+fi
 : "${RUN_NAME:=}"
 : "${NUM_ENVS:=32768}"
 : "${BATCH:=1024}"
@@ -136,8 +140,9 @@ hydra_args=()
 # ++ = add-or-override. config.yaml's root `ppo:` block holds only sym_coef,
 # so every other key still needs `++`. Plain `ppo.foo=` fails hydra's struct
 # check for keys the preset did not already set.
+# A group passed on the command line wins over the experiment's choice.
 overrides=(
-    robot="$ROBOT" task="$TASK" actuators="$ACTUATORS"
+    ${ROBOT:+robot="$ROBOT"} ${TASK:+task="$TASK"} ${ACTUATORS:+actuators="$ACTUATORS"}
     seed="$SEED"
     "++ppo.num_envs=$NUM_ENVS"
     "++ppo.batch_size=$BATCH"

@@ -661,6 +661,27 @@ def test_resolve_and_train_get_identical_overrides(jobs):
     assert (cfg.run_name, cfg.seed, cfg.ppo.num_timesteps) == ("r", 2, 3e8)
 
 
+@pytest.mark.parametrize("env, robot, preset", [
+    ({"ROBOT": "roboto_origin"}, "roboto_origin", "sizing_ideal"),
+    ({"EXPERIMENT": "roboto_gait_v40"}, "roboto_origin", "deploy_pd"),
+    ({"EXPERIMENT": "asimov_gentle_penalties"}, "asimov_v1", "sizing_ideal"),
+    ({"EXPERIMENT": "roboto_gait_v40", "ACTUATORS": "sizing_ideal"}, "roboto_origin", "sizing_ideal"),
+])
+def test_train_preserves_experiment_groups_unless_explicitly_overridden(jobs, env, robot, preset):
+    res = jobs.run("train.sh", EVAL="false", **env)
+    assert res.code == 0, res.out
+    resolve, train = res.calls
+    assert _train_overrides(resolve) == _train_overrides(train)
+    cfg = _compose(_train_overrides(train))
+    assert (cfg.robot.name, cfg.actuators.name) == (robot, preset)
+
+
+def test_train_requires_a_robot_or_an_experiment(jobs):
+    res = jobs.run("train.sh")
+    assert res.code == 1 and not res.calls
+    assert "ROBOT or EXPERIMENT" in res.out
+
+
 def test_exported_eval_parameters_cannot_redirect_the_stage(jobs):
     """The stage pins the canonical measurement whatever the caller exported
     for another purpose."""
@@ -690,6 +711,17 @@ CHAIN = {
     "ROBOT": "roboto_origin", "RUN_NAME": "c", "PHASE_A_EXPERIMENT": "yolo_v4",
     "PHASE_B_EXPERIMENT": "yolo_chain_sym_b", "STUB_WRITE_RUN": "@",
 }
+
+
+@pytest.mark.parametrize("env, preset", [({}, "deploy_pd"), ({"ACTUATORS": "sizing_ideal"}, "sizing_ideal")])
+def test_chain_uses_the_same_preset_for_preflight_and_training(jobs, env, preset):
+    res = jobs.run("train_chain.sh", EVAL="false", **CHAIN, **env)
+    assert res.code == 0, res.out
+    # Phase B preflight, then resolve and train for each phase.
+    training = [c for c in res.calls if _module(c) == "humanoid_lab.train"]
+    assert len(training) == 5
+    for call in training:
+        assert _compose(_train_overrides(call)).actuators.name == preset
 
 
 def test_chain_reports_phase_a_evals_missing_after_phase_b_succeeds(jobs):

@@ -24,7 +24,7 @@
 #   PHASE_B_EXPERIMENT  hydra experiment preset for phase B (REQUIRED)
 #   PHASE_A_STEPS       phase A ppo.num_timesteps   (default 5.0e8)
 #   PHASE_B_STEPS       phase B ppo.num_timesteps   (default 5.5e8)
-#   ACTUATORS           actuator preset             (default sizing_ideal)
+#   ACTUATORS           actuator preset             (experiment or sizing_ideal)
 #   SEED                training seed, both phases  (default 0)
 #   NUM_ENVS            parallel envs, both phases  (default 32768)
 #   BATCH               ppo batch size, both phases (default 1024)
@@ -32,7 +32,7 @@
 #   EXTRA_ARGS          extra hydra overrides for both phases, space
 #                       separated, applied after the budget and restore keys
 #                       so they win
-#   TASK                task config, both phases    (default joystick)
+#   TASK                task config, both phases    (experiment or joystick)
 #   EVAL                jobs/train.sh's eval stage, both phases; each
 #                       phase reads it from the environment (default true)
 #   EVAL_TIMEOUT        the stage's bound in seconds, both phases, read the
@@ -105,14 +105,14 @@ fi
 : "${PHASE_B_EXPERIMENT:?set PHASE_B_EXPERIMENT to a configs/experiment/ name}"
 : "${PHASE_A_STEPS:=5.0e8}"
 : "${PHASE_B_STEPS:=5.5e8}"
-: "${ACTUATORS:=sizing_ideal}"
+: "${ACTUATORS:=}"
 : "${SEED:=0}"
 : "${NUM_ENVS:=32768}"
 : "${BATCH:=1024}"
 : "${WANDB:=true}"
 : "${EXTRA_ARGS:=}"
 
-: "${TASK:=joystick}"
+: "${TASK:=}"
 
 # jobs/train.sh refuses a run_name jobs/eval_runs.sh cannot address. Phase
 # A's name can pass where phase B's fails (all_a and all), so RUN_NAME is
@@ -186,7 +186,7 @@ resolve_phase() {
     [ "$WANDB" = "true" ] && wandb_flag=wandb.enable=true
     # shellcheck disable=SC2206
     local overrides=(
-        robot="$ROBOT" task="$TASK" actuators="$ACTUATORS"
+        robot="$ROBOT" ${TASK:+task="$TASK"} ${ACTUATORS:+actuators="$ACTUATORS"}
         seed="$SEED"
         "++ppo.num_envs=$NUM_ENVS"
         "++ppo.batch_size=$BATCH"
