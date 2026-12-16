@@ -34,14 +34,6 @@ the rows being run. A row subset, a friction group and the full catalogue
 therefore compile the same program, and a lane's numbers do not depend on
 which other rows ran.
 
-Hooks. `reset_fn(key, data)`, `on_stop(state, data)` and
-`observe(state, data)` let a batched executor reuse this lane under
-`jax.vmap`; each defaults to None and costs nothing when absent. Under vmap
-a finished lane's carry is frozen while the batch keeps stepping it, so
-`on_stop` runs on the state at which the lane stops, once. `observe` returns
-per-step scalars folded into `LaneOut.peaks` by max, over the settle and the
-course. Nothing in the lane branches in Python on a traced value.
-
 Friction. Floor rows rebuild the device model (`set_friction`) and need a
 fresh `make_lane_fn` closure: env.step reads `env._mjx_model` when it is
 traced, so a program compiled before the swap keeps the old friction.
@@ -103,9 +95,10 @@ class LaneOut(NamedTuple):
     settle_height: jax.Array  # mean base height over the settle's second half, m
     yaw_rad: jax.Array  # yaw progress in the spin's direction over counted steps; 0 on a path row
     anchor: jax.Array  # (3,) world (x, y, yaw) of the course frame
-    peaks: jax.Array  # observe's per-step values folded by max; (0,) without observe
     rec: dict  # name -> (max_steps, ...) per-step record
-    state: Any  # the env state the lane stopped at, after on_stop
+    # Keep the terminal state in the compiled output. Dropping it lets XLA
+    # eliminate work and can change the step at which a policy falls.
+    state: Any
 
 
 class LaneJob(NamedTuple):
@@ -208,11 +201,6 @@ def with_cmd(state, cmd):
     return state.replace(info=info)
 
 
-def tree_where(cond, a, b):
-    """Leaf-wise `jp.where(cond, a, b)` over two pytrees of one structure."""
-    return jax.tree_util.tree_map(lambda x, y: jp.where(cond, x, y), a, b)
-
-
 # -- the lane --------------------------------------------------------------------
 
 
@@ -224,13 +212,10 @@ class _Carry(NamedTuple):
     nonfinite: jax.Array
     yaw_prog: jax.Array
     pushed: jax.Array
-    peaks: jax.Array
     buf: dict
 
 
-def make_lane_fn(env, inf, *, max_steps: int, settle_steps: int,
-                 reset_fn: Callable | None = None, on_stop: Callable | None = None,
-                 observe: Callable | None = None) -> Callable:
+def make_lane_fn(env, inf, *, max_steps: int, settle_steps: int) -> Callable:
     """The lane `(data: LaneData, key) -> LaneOut` for `env` under policy
     `inf` (obs, key) -> (action, extras).
 
@@ -248,14 +233,6 @@ def make_lane_fn(env, inf, *, max_steps: int, settle_steps: int,
     Each call of this function returns a new closure, which is what a model
     swap needs (`set_friction`).
 
-    Hooks, all traced into the lane:
-      reset_fn(key, data) -> state    replaces env.reset(key)
-      on_stop(state, data) -> state   applied once to the state the lane
-                                      stops at (after the settle on a settle
-                                      fall); it must keep every leaf's shape
-                                      and dtype
-      observe(state, data) -> (k,)    after the reset and every step; folded
-                                      into LaneOut.peaks by max
     """
     max_steps, settle_steps = int(max_steps), int(settle_steps)
 
@@ -268,25 +245,21 @@ def make_lane_fn(env, inf, *, max_steps: int, settle_steps: int,
             action, _ = inf(st.obs, act_key)
             return env.step(with_cmd(st, cmd), action)
 
-        def fold(peaks, st):
-            return peaks if observe is None else jp.maximum(peaks, observe(st, data))
-
         def goal(fo, yaw_prog):
             return jp.where(is_spin, yaw_prog >= data.spin_required, fo.reached)
 
         def stopped(fell, nonfinite, fo, yaw_prog, t):
             return fell | nonfinite | goal(fo, yaw_prog) | (t >= budget)
 
-        st = reset_fn(key, data) if reset_fn is not None else env.reset(key)
-        peaks = observe(st, data) if observe is not None else jp.zeros((0,), jp.float32)
+        st = env.reset(key)
 
         def settle_body(carry, _):
-            st, fell, peaks = carry
+            st, fell = carry
             st = step(st, jp.zeros(3))
-            return (st, fell | (st.done > 0), fold(peaks, st)), base_height(env, st.data)
+            return (st, fell | (st.done > 0)), base_height(env, st.data)
 
-        (st, settle_fell, peaks), heights = jax.lax.scan(
-            settle_body, (st, jp.array(False), peaks), None, length=settle_steps
+        (st, settle_fell), heights = jax.lax.scan(
+            settle_body, (st, jp.array(False)), None, length=settle_steps
         )
         settle_height = jp.mean(heights[settle_steps // 2 :])
 
@@ -297,9 +270,6 @@ def make_lane_fn(env, inf, *, max_steps: int, settle_steps: int,
         nonfinite = ~jp.all(jp.isfinite(st.data.qpos))
         yaw_prog = jp.zeros((), jp.float32)
         t = jp.zeros((), jp.int32)
-        if on_stop is not None:
-            st = tree_where(stopped(settle_fell, nonfinite, fo, yaw_prog, t), on_stop(st, data), st)
-
         proto = jax.eval_shape(lambda d: signals(env, d), st.data)
         buf = {k: jp.zeros((max_steps, *v.shape), v.dtype) for k, v in proto.items()}
         for k in ("x", "y", "yaw", "s", "xte"):
@@ -346,14 +316,11 @@ def make_lane_fn(env, inf, *, max_steps: int, settle_steps: int,
             # The next step's command, and the goal test on this post-step
             # pose, the one after the last budget step included.
             fo = follower.follower_step(path, c.fo.state, nx, ny, nyaw, data.yaw_cap)
-            peaks = fold(c.peaks, nst)
-            if on_stop is not None:
-                nst = tree_where(stopped(fell, nonfinite, fo, yaw_prog, t), on_stop(nst, data), nst)
-            return _Carry(nst, t, fo, fell, nonfinite, yaw_prog, c.pushed | kick, peaks, buf)
+            return _Carry(nst, t, fo, fell, nonfinite, yaw_prog, c.pushed | kick, buf)
 
         carry = _Carry(
             st=st, t=t, fo=fo, fell=settle_fell, nonfinite=nonfinite,
-            yaw_prog=yaw_prog, pushed=jp.array(False), peaks=peaks, buf=buf,
+            yaw_prog=yaw_prog, pushed=jp.array(False), buf=buf,
         )
         c = jax.lax.while_loop(cond, body, carry)
         return LaneOut(
@@ -365,7 +332,6 @@ def make_lane_fn(env, inf, *, max_steps: int, settle_steps: int,
             settle_height=settle_height,
             yaw_rad=c.yaw_prog,
             anchor=anchor,
-            peaks=c.peaks,
             rec=c.buf,
             state=c.st,
         )

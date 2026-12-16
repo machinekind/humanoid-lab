@@ -54,9 +54,6 @@ PRESET = "deploy_pd"
 NO_FALL = {"fall": {"min_height": -1.0, "max_tilt_gz": 2.0}}
 # The base starts below this, so the fall test trips on the first step.
 FALLS_AT_ONCE = {"fall": {"min_height": 2.0}}
-# The stub on_stop hooks mark info["step_count"] by adding this. A state
-# that went through on_stop once reads its own step count plus this.
-MARK = 1_000_000
 # ctrl_dt on both robots.
 DT = 0.02
 
@@ -105,9 +102,9 @@ def make_data(env, params, shapes, catalogue):
     return make
 
 
-def fresh_lane(env, inf, shapes, **hooks):
+def fresh_lane(env, inf, shapes):
     return lane.make_lane_fn(
-        env, inf, max_steps=shapes[0], settle_steps=battery.settle_steps(env.dt), **hooks
+        env, inf, max_steps=shapes[0], settle_steps=battery.settle_steps(env.dt)
     )
 
 
@@ -138,11 +135,6 @@ def assert_same_lane(a, b):
 def slip(out):
     n = int(out.steps)
     return float(np.sum(np.asarray(out.rec["foot_speed"])[:n] * np.asarray(out.rec["contact"])[:n]))
-
-
-def mark_stop(state, data):
-    info = {**state.info, "step_count": state.info["step_count"] + MARK}
-    return state.replace(info=info)
 
 
 class HeightFromTime:
@@ -419,15 +411,16 @@ def test_push_lands_once_on_the_first_step_and_to_the_left(compiled, make_data, 
     assert_same_lane(never, twin)
 
 
-def test_settle_fall_is_reported_and_on_stop_runs_once(run_dir, params, shapes, make_data):
+def test_settle_fall_is_reported(run_dir, params, shapes, make_data):
     _, env, _, inf = battery.load_checkpoint_policy(run_dir, FALLS_AT_ONCE)
     settle = battery.settle_steps(env.dt)
     assert env.n_substeps * env.sim_dt == pytest.approx(env.dt)
     data = make_data("straight_10m", 100)
-    fn = fresh_lane(HeightFromTime(env), inf, shapes, on_stop=mark_stop)
+    fn = fresh_lane(HeightFromTime(env), inf, shapes)
     out = host(lane.compile_lane(fn, data)(data, key(0)))
 
     assert bool(out.settle_fell) and bool(out.fell)
+    assert int(out.state.info["step_count"]) == settle
     assert int(out.steps) == 0
     # The settle height reads the env's own _base_height, averaged over the
     # settle's second half: steps settle // 2 + 1 to settle.
@@ -435,9 +428,6 @@ def test_settle_fall_is_reported_and_on_stop_runs_once(run_dir, params, shapes, 
     assert float(out.settle_height) == pytest.approx(want, rel=1e-4)
     seed = scoring.seed_out(out, 0)
     assert (seed["outcome"], seed["steps"], seed["fell_at"]) == ("settle_fell", 0, 0)
-    # on_stop ran on the settled state, once: the settle's steps plus the mark.
-    assert int(out.state.info["step_count"]) == settle + MARK
-
     course = families.catalogue(params)["straight_10m"]
     res = scoring.seed_result(out.rec, seed, env.dt, course, params)
     assert (res["score"], res["subscores"], res["fell_at"]) == (0.0, None, 0)
@@ -449,14 +439,13 @@ def test_course_fall_stops_the_lane_at_the_step_that_tripped_done(
     settle = battery.settle_steps(env.dt)
     data = make_data("straight_10m", 100)
     # `done` trips on course step 24, the 25th after the settle.
-    fn = fresh_lane(FallsAt(env, settle + 25), inf, shapes, on_stop=mark_stop)
+    fn = fresh_lane(FallsAt(env, settle + 25), inf, shapes)
     out = host(lane.compile_lane(fn, data)(data, key(0)))
     full = host(compiled(data, key(0)))
 
     assert not bool(out.settle_fell) and bool(out.fell)
     assert int(out.steps) == 25 and int(full.steps) == 100
-    # on_stop ran once, on the state that fell.
-    assert int(out.state.info["step_count"]) == settle + 25 + MARK
+    assert int(out.state.info["step_count"]) == settle + 25
     # The stop cuts the trajectory short without changing it: the falling
     # step is the last recorded row, equal to the same step of a lane that
     # cannot fall.
@@ -541,26 +530,9 @@ def test_a_goal_reached_on_the_last_budget_step_completes(compiled, make_data):
 # -- under vmap --------------------------------------------------------------------
 
 
-def test_vmapped_lanes_match_unbatched_outcomes_and_apply_the_hooks(
+def test_vmapped_lanes_match_unbatched_outcomes(
         loaded, shapes, compiled, make_data):
     env, inf = loaded
-    settle = battery.settle_steps(env.dt)
-
-    def reset_fn(k, data):
-        # Starts the lane's step count at its budget. step_count only drives
-        # the training push schedule, which the measurement overrides turn
-        # off. The offset leaves the dynamics unchanged, so steps and
-        # outcomes still match the hook-free compiled lane.
-        st = env.reset(k)
-        return st.replace(info={**st.info, "step_count": st.info["step_count"] + data.budget})
-
-    def observe(state, data):
-        n = state.info["step_count"].astype(jp.float32)
-        since_reset = n - data.budget.astype(jp.float32)
-        return jp.stack([n, -n, jp.where(since_reset <= settle, since_reset, -1.0)])
-
-    # Distinct budgets, so each lane's offset is its own. The NaN lane stops
-    # on its first course step whatever its budget is.
     lanes = [
         make_data("circle_r2", 20),
         make_data("spin_left", 50),
@@ -568,7 +540,7 @@ def test_vmapped_lanes_match_unbatched_outcomes_and_apply_the_hooks(
     ]
     keys = [key(6), key(7), key(8)]
     batch = jax.tree_util.tree_map(lambda *xs: jp.stack(xs), *lanes)
-    fn = fresh_lane(env, inf, shapes, reset_fn=reset_fn, on_stop=mark_stop, observe=observe)
+    fn = fresh_lane(env, inf, shapes)
     out = host(jax.jit(jax.vmap(fn))(batch, jp.stack(keys)))
 
     # Trajectories are not compared: batched numerics depend on the batch.
@@ -580,21 +552,6 @@ def test_vmapped_lanes_match_unbatched_outcomes_and_apply_the_hooks(
         got = {f: bool(getattr(out, f)[i]) for f in ("nonfinite", "settle_fell", "fell", "reached")}
         want = {f: bool(getattr(single, f)) for f in got}
         assert got == want
-        budget = int(data.budget)
-        # The steps the env took: a non-finite step was stepped but not
-        # counted.
-        stepped = settle + steps + int(single.nonfinite)
-        # Each lane started from reset_fn's state, at its own budget. It
-        # froze when it stopped, at its budget or on the non-finite step:
-        # its state went through on_stop once and was not stepped again
-        # while the others ran on.
-        assert int(out.state.info["step_count"][i]) == budget + stepped + MARK
-        # The step counter's largest value over the settle and the course,
-        # and its smallest (the reset state's) negated: a max, not the last
-        # value. The smallest is the lane's budget, so observe saw the
-        # hook's reset state. The third value counts the settle's steps and
-        # is -1 on the course, so its peak shows the settle steps are folded.
-        assert out.peaks[i].tolist() == [budget + stepped, -budget, float(settle)]
 
     nan_lane = jax.tree_util.tree_map(lambda x: x[2], out)
     seed = scoring.seed_out(nan_lane, 8)
